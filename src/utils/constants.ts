@@ -89,6 +89,7 @@ export const GAME_MESSAGE_NETWORK_LOOKUP_MAX_PARTICIPANTS = 100;
 
 // Bot API server the bot talks to unless TELEGRAM_API_ROOT points elsewhere.
 export const OFFICIAL_TELEGRAM_API_ROOT = "https://api.telegram.org";
+export const TELEGRAM_API_ROOT = process.env["TELEGRAM_API_ROOT"] || OFFICIAL_TELEGRAM_API_ROOT;
 
 // ================================
 // INTERVALS
@@ -189,7 +190,7 @@ export { WSOL_MINT };
 export const DEFAULT_TOKEN_MINT = DEFAULT_TOKEN.mint;
 export const DEFAULT_TOKEN_TICKER = DEFAULT_TOKEN.ticker;
 
-export const TOKENS_LIST = buildTokenList({ defaultToken: DEFAULT_TOKEN });
+export const TOKENS_LIST = buildTokenList();
 
 // ================================
 // COMMON UI COPY

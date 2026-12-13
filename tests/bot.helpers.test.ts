@@ -17,6 +17,8 @@ import {
   getUsdPrice,
   rememberPriceLookup,
 } from "../src/utils/price-service";
+import type { Context } from "grammy";
+import { fake } from "./helpers/fakes";
 import { createTelegramContext } from "./helpers/fixtures";
 
 const extractCallbacks = (kb: any): string[] => {
@@ -219,6 +221,8 @@ describe("Bot helper utilities", () => {
 
     expect(botModule.__test_isPrivateChat(privateCtx)).toBe(true);
     expect(botModule.__test_isPrivateChat(groupCtx)).toBe(false);
+    // An update without a chat, for example a poll, is not a private chat.
+    expect(botModule.__test_isPrivateChat(fake<Context>({}))).toBe(false);
   });
 
   test("createApiContext routes replies through the API for its chat", async () => {
@@ -571,7 +575,7 @@ describe("Bot helper utilities", () => {
       const ctx: any = {
         chat: { id: 42 },
         message: { message_id: 7 },
-        reply: async () => ({ message_id: 999 }),
+        reply: async () => ({ message_id: 999, chat: { id: 42 } }),
         api: {
           editMessageText: async (_chatId: number, _msgId: number, text: string) => {
             events.push("edit");
@@ -735,7 +739,6 @@ describe("createGameViaCommand helper", () => {
         getTokenMetadata: async () => ({ decimals: 6 }),
         formatTokenBalance: (amount, decimals) => (amount / Math.pow(10, decimals)).toString(),
         getBalance: async () => 0,
-        formatSolBalance: () => "0",
       },
       getTokenPolicyMinimumAmount: async () => ({
         raw: 500_000,
@@ -1057,7 +1060,6 @@ describe("createGameViaCommand helper", () => {
       formatTokenBalance: (amount: number, decimals: number) =>
         (amount / Math.pow(10, decimals)).toString(),
       getBalance: async () => 0,
-      formatSolBalance: () => "0",
     };
 
     const tokenManager = TokenManager.getInstance(sharedWalletStub as any, "MINT", "TOK");
@@ -1238,7 +1240,6 @@ describe("createGameViaCommand helper", () => {
         getTokenMetadata: async () => ({ decimals: 9 }),
         formatTokenBalance: (amount, decimals) => (amount / Math.pow(10, decimals)).toString(),
         getBalance: async () => 1_500_000,
-        formatSolBalance: (lamports) => (lamports / LAMPORTS_PER_SOL).toString(),
       },
       gameManager: {
         createGame: async (...args) => {
@@ -1300,7 +1301,6 @@ describe("createGameViaCommand helper", () => {
           balanceChecks += 1;
           return 1_500_000;
         },
-        formatSolBalance: (lamports) => (lamports / LAMPORTS_PER_SOL).toString(),
       },
       gameManager: {
         createGame: async (...args) => {
@@ -1356,7 +1356,6 @@ describe("createGameViaCommand helper", () => {
         getTokenMetadata: async () => ({ decimals: 9 }),
         formatTokenBalance: (amount, decimals) => (amount / Math.pow(10, decimals)).toFixed(6),
         getBalance: async () => 200_000,
-        formatSolBalance: (lamports) => (lamports / LAMPORTS_PER_SOL).toFixed(6),
       },
       gameManager: {
         createGame: async (...args) => {
@@ -1407,7 +1406,6 @@ describe("createGameViaCommand helper", () => {
         getTokenMetadata: async () => ({ decimals: 9 }),
         formatTokenBalance: (amount, decimals) => (amount / Math.pow(10, decimals)).toFixed(6),
         getBalance: async () => 200_000,
-        formatSolBalance: (lamports) => (lamports / LAMPORTS_PER_SOL).toFixed(6),
       },
     });
 

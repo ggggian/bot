@@ -54,7 +54,6 @@ type CreateGameViaCommandDeps = {
     getTokenMetadata: (mint: string) => Promise<{ decimals: number }>;
     formatTokenBalance: (amount: number, decimals: number) => string;
     getBalance: (telegramId: bigint) => Promise<number>;
-    formatSolBalance: (lamports: number) => string;
   };
   getTokenPolicyMinimumAmount: (
     tokenMint?: string,
@@ -98,7 +97,7 @@ export type GameCommandsModuleDeps = {
     tokenInput: string,
     chatId?: number,
   ) => Promise<GameTokenOverride | null>;
-  getRequiredTelegramIdForContext: (ctx: Context, label: string) => Promise<bigint | null>;
+  getRequiredTelegramIdForContext: (ctx: Context) => Promise<bigint | null>;
   gameSetupCopy: Record<"coinflip" | "giveaway", GameSetupCopy>;
   getChatGameSettings?: (chatId: number) => ChatGameSettings | null;
   usernames: UsernameDirectory;
@@ -120,9 +119,9 @@ export const createGameCommandsModule = (deps: GameCommandsModuleDeps) => {
     nowMs: number = Date.now(),
   ): boolean => {
     const key = telegramId.toString();
-    const lastNotice = gameCreationRateLimitNotices.get(key);
+    const lastNotice = gameCreationRateLimitNotices.get(key) ?? Number.NEGATIVE_INFINITY;
 
-    if (lastNotice != null && nowMs - lastNotice < GAME_CREATION_RATE_LIMIT_WINDOW_MS) {
+    if (nowMs - lastNotice < GAME_CREATION_RATE_LIMIT_WINDOW_MS) {
       return false;
     }
 
@@ -352,9 +351,9 @@ export const createGameCommandsModule = (deps: GameCommandsModuleDeps) => {
           ) {
             creationMessageInfo = null; // Only hand off a durably attached placeholder.
           }
-          if (deps.gameManager.recoverPendingGameCreationByAddress && ctx.chat?.id != null) {
+          if (createDeps.gameManager.recoverPendingGameCreationByAddress && ctx.chat?.id != null) {
             try {
-              await deps.gameManager.recoverPendingGameCreationByAddress(
+              await createDeps.gameManager.recoverPendingGameCreationByAddress(
                 ctx,
                 gameResult.gameAddress,
               );
@@ -367,7 +366,8 @@ export const createGameCommandsModule = (deps: GameCommandsModuleDeps) => {
           }
           return;
         }
-        const finalError = gameResult.error ?? "❌ Failed to create game";
+        // A result without an error text gives "undefined", which matches no check below.
+        const finalError = String(gameResult.error);
         const isCreationRateLimit = /game creation rate limit/i.test(finalError);
 
         if (isCreationRateLimit && !shouldSendGameCreationRateLimitNotice(telegramId)) {
@@ -455,7 +455,7 @@ export const createGameCommandsModule = (deps: GameCommandsModuleDeps) => {
     try {
       // DM games are allowed but will be forced to public visibility
 
-      const telegramId = await deps.getRequiredTelegramIdForContext(ctx, "giveaway command");
+      const telegramId = await deps.getRequiredTelegramIdForContext(ctx);
       if (telegramId == null) {
         return;
       }

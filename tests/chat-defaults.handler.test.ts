@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { Bot, GrammyError, type InlineKeyboard } from "grammy";
+import { Bot, GrammyError, type Context, type InlineKeyboard } from "grammy";
 import {
   createChatDefaultsModule,
   isChatDefaultsMediaSetting,
@@ -8,6 +8,7 @@ import {
 } from "../src/handlers/chat-defaults";
 import { ChatDatabase } from "../src/utils/chat-database";
 import { GameDatabase } from "../src/utils/game-database";
+import { fake } from "./helpers/fakes";
 import { INPUT_TIMEOUT_HINT } from "../src/utils/constants";
 import { resetTestDatabase } from "./helpers/database";
 import { PromptInputError } from "../src/utils/errors/prompt-input";
@@ -173,10 +174,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () =>
-        ({
-          getUsernameFromTelegramId: async () => "alice",
-        }) as any,
       wrapCallbackHandler: (handler) => async (ctx, next) => await handler(ctx, next),
       getOracleMaxPlayers: () => 50,
       isUserGroupAdmin: async () => true,
@@ -206,7 +203,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx, next) => await handler(ctx, next),
       getOracleMaxPlayers: () => 50,
       isUserGroupAdmin: async () => true,
@@ -226,10 +222,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () =>
-        ({
-          getUsernameFromTelegramId: async () => null,
-        }) as any,
       wrapCallbackHandler: (handler) => async (ctx, next) => await handler(ctx, next),
       getOracleMaxPlayers: () => 25,
       isUserGroupAdmin: async () => true,
@@ -267,7 +259,6 @@ describe("chat defaults module", () => {
   ] as const)(
     "changes %s only for a complete decimal integer",
     async (_label, setting, key, valid, expected) => {
-      type ModuleInputs = Parameters<typeof createChatDefaultsModule>[0];
       const { ctx } = buildMockContext();
       const errors: string[] = [];
       const module = createChatDefaultsModule({
@@ -275,7 +266,6 @@ describe("chat defaults module", () => {
         chatDb,
         gameDb,
         getTokenManager: baseTokenManager,
-        getGameManager: () => ({}) as ReturnType<ModuleInputs["getGameManager"]>,
         wrapCallbackHandler: (handler) => async (context, next) => await handler(context, next),
         getOracleMaxPlayers: () => 25,
         isUserGroupAdmin: async () => true,
@@ -315,7 +305,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx, next) => await handler(ctx, next),
       getOracleMaxPlayers: () => 50,
       isUserGroupAdmin: async () => true,
@@ -339,7 +328,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx, next) => await handler(ctx, next),
       getOracleMaxPlayers: () => 50,
       isUserGroupAdmin: async () => true,
@@ -360,7 +348,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx, next) => await handler(ctx, next),
       getOracleMaxPlayers: () => 50,
       isUserGroupAdmin: async () => true,
@@ -382,7 +369,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx, next) => await handler(ctx, next),
       getOracleMaxPlayers: () => 25,
       isUserGroupAdmin: async () => true,
@@ -417,7 +403,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx, next) => await handler(ctx, next),
       getOracleMaxPlayers: () => 25,
       isUserGroupAdmin: async () => true,
@@ -455,7 +440,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx, next) => await handler(ctx, next),
       getOracleMaxPlayers: () => 25,
       isUserGroupAdmin: async () => true,
@@ -493,7 +477,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx, next) => await handler(ctx, next),
       getOracleMaxPlayers: () => 25,
       isUserGroupAdmin: async () => true,
@@ -530,7 +513,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx, next) => await handler(ctx, next),
       getOracleMaxPlayers: () => 25,
       isUserGroupAdmin: async () => true,
@@ -568,7 +550,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx, next) => await handler(ctx, next),
       getOracleMaxPlayers: () => 25,
       isUserGroupAdmin: async () => false,
@@ -622,7 +603,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx) => await handler(ctx, async () => {}),
       getOracleMaxPlayers: () => 50,
       isUserGroupAdmin: async () => true,
@@ -725,7 +705,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx) => await handler(ctx, async () => {}),
       getOracleMaxPlayers: () => 50,
       isUserGroupAdmin: async () => false, // NOT admin
@@ -777,7 +756,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx) => await handler(ctx, async () => {}),
       getOracleMaxPlayers: () => 50,
       isUserGroupAdmin: async () => false, // NOT admin
@@ -832,7 +810,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx) => await handler(ctx, async () => {}),
       getOracleMaxPlayers: () => 50,
       isUserGroupAdmin: async () => false, // NOT admin
@@ -880,7 +857,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx) => await handler(ctx, async () => {}),
       getOracleMaxPlayers: () => 50,
       isUserGroupAdmin: async () => true,
@@ -979,7 +955,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx) => await handler(ctx, async () => {}),
       getOracleMaxPlayers: () => 50,
       isUserGroupAdmin: async () => true,
@@ -1063,7 +1038,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (ctx) => await handler(ctx, async () => {}),
       getOracleMaxPlayers: () => 50,
       isUserGroupAdmin: async () => false, // NOT admin
@@ -1121,7 +1095,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (callbackCtx) =>
         await handler(callbackCtx, async () => {}),
       getOracleMaxPlayers: () => 50,
@@ -1163,7 +1136,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (callbackCtx) =>
         await handler(callbackCtx, async () => {}),
       getOracleMaxPlayers: () => 50,
@@ -1221,7 +1193,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (callbackCtx) =>
         await handler(callbackCtx, async () => {}),
       getOracleMaxPlayers: () => 50,
@@ -1281,7 +1252,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (callbackCtx) =>
         await handler(callbackCtx, async () => {}),
       getOracleMaxPlayers: () => 50,
@@ -1327,7 +1297,6 @@ describe("chat defaults module", () => {
       chatDb,
       gameDb,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({}) as any,
       wrapCallbackHandler: (handler) => async (callbackCtx, next) =>
         await handler(callbackCtx, next),
       getOracleMaxPlayers: () => 25,
@@ -1397,7 +1366,6 @@ describe("chat defaults menus and inputs", () => {
       gameDb,
       network: options.network,
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({ getUsernameFromTelegramId: async () => null }) as any,
       wrapCallbackHandler: (handler) => async (ctx) => await handler(ctx, async () => {}),
       getOracleMaxPlayers: () => 50,
       isUserGroupAdmin: async () => options.admin !== false,
@@ -2830,7 +2798,6 @@ describe("/default command", () => {
       chatDb: ChatDatabase.getInstance(),
       gameDb: GameDatabase.getInstance(),
       getTokenManager: () => tokenManager,
-      getGameManager: () => ({ getUsernameFromTelegramId: async () => null }) as any,
       wrapCallbackHandler: (handler) => async (ctx) => await handler(ctx, async () => {}),
       getOracleMaxPlayers: () => 50,
       isUserGroupAdmin: async () => options.admin !== false,
@@ -2901,5 +2868,79 @@ describe("/default command", () => {
     expect(senderOnly[0]).toContain('❌ Token "NOPE" not found.');
     expect(replies).toEqual(senderOnly);
     expect(tokenManager.getChatDefaultToken(77)).toBeNull();
+  });
+});
+
+describe("a typed setting on a context that lacks a chat or a message", () => {
+  const setup = () => {
+    resetTestDatabase("chat-settings.sqlite");
+    resetTestDatabase("games.sqlite");
+    ChatDatabase.resetForTesting();
+    GameDatabase.resetForTesting();
+    const chatDb = ChatDatabase.getInstance();
+    const replies: string[] = [];
+    const menus: string[] = [];
+    const module = createChatDefaultsModule({
+      bot,
+      chatDb,
+      gameDb: GameDatabase.getInstance(),
+      getTokenManager: () => baseTokenManager(),
+      wrapCallbackHandler: (handler) => async (ctx, next) => await handler(ctx, next),
+      getOracleMaxPlayers: () => 25,
+      isUserGroupAdmin: async () => true,
+      replyToMessage: async (_ctx, text) => {
+        replies.push(text);
+      },
+      replyErrorToMessage: async (_ctx, text) => {
+        replies.push(text);
+      },
+    });
+    const reply = async (text: string) => {
+      menus.push(text);
+      return { message_id: 12, chat: { id: 99 } };
+    };
+    return { chatDb, module, replies, menus, reply };
+  };
+  const session = (setting: string) =>
+    fake<InputSessionState>({ type: "chat_defaults", chatId: 99, messageId: 11, setting });
+
+  test.each([
+    ["coinflip", "8"],
+    ["coinflip", "clear"],
+    ["timeout", "7200"],
+    ["timeout", "clear"],
+  ])("a %s input of %s without a chat saves nothing and shows no menu", async (setting, input) => {
+    const { chatDb, module, replies, menus, reply } = setup();
+    const upsert = spyOn(chatDb, "upsertChatGameSettings");
+    const ctx = fake<Context>({ from: fake<Context["from"]>({ id: 123 }), reply: fake(reply) });
+
+    expect(await module.handleSettingsInput(ctx, session(setting), input)).toBe(true);
+
+    expect(upsert).not.toHaveBeenCalled();
+    expect(replies).toEqual([]);
+    expect(menus).toEqual([]);
+  });
+
+  test("a typed reset of the giveaway media needs no message on the context", async () => {
+    const { chatDb, module, replies, menus, reply } = setup();
+    chatDb.upsertChatGameSettings(99, {
+      giveaway_video_id: "previous",
+      giveaway_media_type: "video",
+      set_by_telegram_id: "1",
+    });
+    const ctx = fake<Context>({
+      chat: fake<Context["chat"]>({ id: 99, type: "supergroup" }),
+      from: fake<Context["from"]>({ id: 123 }),
+      reply: fake(reply),
+    });
+
+    expect(await module.handleSettingsInput(ctx, session("video_giveaway"), "clear")).toBe(true);
+
+    expect(chatDb.getChatGameSettings(99)).toMatchObject({
+      giveaway_video_id: "",
+      giveaway_media_type: null,
+    });
+    expect(replies).toEqual(["✅ Reset to bot default."]);
+    expect(menus).toHaveLength(1);
   });
 });

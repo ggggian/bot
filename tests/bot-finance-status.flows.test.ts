@@ -26,6 +26,7 @@ import type { PendingGameCreationRecord } from "../src/utils/game-database";
 import type { TimbaProgram } from "../src/utils/timba-program";
 import type { TokenManager } from "../src/utils/token-manager";
 import * as contractCapital from "../src/services/contract-capital";
+import { contractCapabilities } from "../src/utils/contract-idl";
 import * as priceService from "../src/utils/price-service";
 import { OracleClient } from "../src/utils/oracle";
 
@@ -119,8 +120,11 @@ describe("/finance", () => {
     expect(report.split("\n")).toContain("2 TIMBA ≈ $1.00");
     expect(priceSpy).toHaveBeenCalledWith({ tokenMint: TIMBA });
     expect(capitalSpy).toHaveBeenCalledTimes(1);
-    const policyMints = capitalSpy.mock.calls[0]?.[2];
-    expect(policyMints).toEqual(policiesSpy.mock.calls.length > 0 ? [TIMBA] : []);
+    // Contract 0.3.0 has no game token accounts: the capital is read for the policy mints.
+    // Contract 0.2.0 has them, and no policy mints.
+    expect(capitalSpy.mock.calls[0]?.slice(2)).toEqual(
+      contractCapabilities.oracleTokenPolicy ? [[TIMBA], false] : [[], true],
+    );
   });
 
   test("tokens without metadata or price are still reported", async () => {
@@ -240,6 +244,16 @@ describe("finance ledger wiring", () => {
 
     expect(await botModule.__test_getFinanceLedgerService()).toBe(first);
     expect(keypairRequests).toBe(2);
+  });
+
+  test("a reset drops the read context and the ledger service", async () => {
+    const context = botModule.__test_getFinanceReadContext();
+    const service = await botModule.__test_getFinanceLedgerService();
+
+    botModule.__test_resetFinanceServices();
+
+    expect(botModule.__test_getFinanceReadContext()).not.toBe(context);
+    expect(await botModule.__test_getFinanceLedgerService()).not.toBe(service);
   });
 
   test("the backfill worker indexes the last 90 days", async () => {

@@ -124,8 +124,7 @@ export class NetworkDetector {
       return null;
     }
 
-    const encodedValue = resource === "account" ? encodeURIComponent(value) : value;
-    const baseUrl = `https://solscan.io/${resource}/${encodedValue}`;
+    const baseUrl = `https://solscan.io/${resource}/${encodeURIComponent(value)}`;
 
     if (network === "mainnet") {
       return baseUrl;
@@ -140,9 +139,6 @@ export class NetworkDetector {
     }
 
     const normalized = input.trim().toLowerCase();
-    if (!normalized) {
-      return undefined;
-    }
 
     if (normalized.startsWith("http://") || normalized.startsWith("https://")) {
       return this.detectNetwork(normalized);
@@ -165,14 +161,11 @@ export class NetworkDetector {
   }
 }
 
-export type TransactionLinkFormat = "html" | "markdown";
-
 export interface TransactionLinkOptions {
   signature?: string | null;
   networkOverride?: string | null;
   label?: string;
   linkText?: string;
-  format?: TransactionLinkFormat;
   fallbackToSignature?: boolean;
 }
 
@@ -188,7 +181,6 @@ export function buildTransactionLinkMessage({
   networkOverride,
   label,
   linkText,
-  format = "html",
   fallbackToSignature = false,
 }: TransactionLinkOptions): TransactionLinkResult {
   if (!signature) {
@@ -205,10 +197,7 @@ export function buildTransactionLinkMessage({
 
   if (solscanUrl) {
     const anchorText = linkText ?? signature;
-    const message =
-      format === "markdown"
-        ? `${normalizedLabel}[${anchorText}](${solscanUrl})`
-        : `${normalizedLabel}<a href="${solscanUrl}">${anchorText}</a>`;
+    const message = `${normalizedLabel}<a href="${solscanUrl}">${anchorText}</a>`;
 
     return {
       message,

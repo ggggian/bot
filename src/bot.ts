@@ -12,7 +12,7 @@ import {
 import "./utils/logging";
 import { Bot, Context, InlineKeyboard } from "grammy";
 import type { AbortSignal } from "abort-controller";
-import type { NextFunction } from "grammy";
+import type { Filter, NextFunction } from "grammy";
 import type { InlineKeyboardButton, Update, User } from "grammy/types";
 import { run, sequentialize, type RunnerHandle, type RunOptions } from "@grammyjs/runner";
 import {
@@ -68,7 +68,7 @@ import {
   FEE_SWEEP_INTERVAL_MS,
   DEFAULT_JOIN_NOTIFICATIONS_EXTERNAL,
   DEFAULT_JOIN_NOTIFICATIONS_PER_MINUTE,
-  OFFICIAL_TELEGRAM_API_ROOT,
+  TELEGRAM_API_ROOT,
 } from "./utils/constants";
 import { FeeBudgetManager } from "./utils/fee-budget";
 import {
@@ -198,6 +198,7 @@ import {
 import { getCallbackQueue, getGameOperationQueue } from "./utils/telegram-rate-limiter";
 import { createFaucetModule } from "./handlers/faucet";
 import { FinanceLedgerService } from "./services/finance-ledger";
+import type { FinancePeriod } from "./services/finance-report";
 import { FinanceBackfillWorker } from "./services/finance-backfill-worker";
 import { getContractCapitalLamports } from "./services/contract-capital";
 import { TransactionHistory } from "./utils/transaction-history";
@@ -212,7 +213,7 @@ import { refreshDynamicFeeBudgets } from "./utils/fee-budget-refresh";
 import { SlidingWindowRateLimiter } from "./utils/rate-limiter";
 import { sweepFees } from "./services/fee-sweeper";
 import { formatDuration } from "./utils/format-time";
-import { getVerifiedTokenMints } from "./utils/verified-token-registry";
+import { required } from "./utils/required";
 import { OracleClient } from "./utils/oracle";
 import { getRetryAfterSeconds, isMessageNotModified, isRateLimited } from "./utils/telegram-errors";
 import { FaucetDatabase } from "./utils/faucet-database";
@@ -228,11 +229,9 @@ export type { CreateGameViaCommandOptions } from "./handlers/game-commands";
 // GLOBAL INSTANCES
 // ================================
 
-const telegramApiRoot = process.env["TELEGRAM_API_ROOT"] || OFFICIAL_TELEGRAM_API_ROOT;
-
 // Module-level exports for use by utility modules
 export const bot = new Bot(process.env.TELEGRAM_TOKEN!, {
-  client: { apiRoot: telegramApiRoot },
+  client: { apiRoot: TELEGRAM_API_ROOT },
 });
 
 // Last-resort boundary protection: never expose exception, validator, HTTP, or
@@ -284,21 +283,17 @@ bot.use(async (ctx, next) => {
 
 bot.use(async (ctx, next) => {
   const from = ctx.from;
-  if (gameManager && from && !from.username?.trim()) {
-    try {
-      gameManager.clearTelegramUsernames?.(String(from.id));
-    } catch (error) {
-      console.warn("Failed to clear old usernames:", error);
+  if (gameManager && from) {
+    // The username without outer spaces. It is empty when the sender has none.
+    const username = from.username?.trim() ?? "";
+    if (!username) {
+      try {
+        gameManager.clearTelegramUsernames?.(String(from.id));
+      } catch (error) {
+        console.warn("Failed to clear old usernames:", error);
+      }
     }
-  }
-  if (
-    gameManager &&
-    from &&
-    from.id !== undefined &&
-    typeof from.username === "string" &&
-    from.username.trim().length > 0
-  ) {
-    const handle = from.username.trim().replace(/^@+/, "");
+    const handle = username.replace(/^@+/, "");
     if (handle.length > 0) {
       try {
         gameManager.primeUsernameCache(ctx, String(from.id), `@${handle}`, true);
@@ -339,19 +334,19 @@ export const __test_setSolFeeBufferLamports = (value: number): void => {
 export const __test_getSolWrapRentReserveLamports = (): number => SOL_WRAP_RENT_RESERVE_LAMPORTS;
 export const __test_setSolWrapRentReserveLamports = (value: number): void => {
   SOL_WRAP_RENT_RESERVE_LAMPORTS = value;
-  solWrapRentReserveLastFetched = value > 0 ? Date.now() : 0;
+  solWrapRentReserveLastFetched = Date.now();
 };
 
 // SwapService only charges wrap rent when getAccount cannot load a valid WSOL
 // token account, so the quote uses the same check. Probe failures reserve rent.
 const hasWsolTokenAccount = async (owner: PublicKey): Promise<boolean> => {
+  let found = false;
   try {
     const wsolAta = await getAssociatedTokenAddress(new PublicKey(WSOL_MINT), owner);
     await getAccount(wallet.getConnection(), wsolAta);
-    return true;
-  } catch {
-    return false;
-  }
+    found = true;
+  } catch {}
+  return found;
 };
 
 const resolveSolInputFeeBufferLamports = async (
@@ -371,7 +366,6 @@ export const __test_resolveSolInputFeeBufferLamports = resolveSolInputFeeBufferL
 const getSolWrapRentReserveLamports = async (): Promise<number> => {
   const now = Date.now();
   const isCached =
-    Number.isFinite(SOL_WRAP_RENT_RESERVE_LAMPORTS) &&
     SOL_WRAP_RENT_RESERVE_LAMPORTS > 0 &&
     now - solWrapRentReserveLastFetched < SOL_WRAP_RENT_RESERVE_REFRESH_INTERVAL_MS;
 
@@ -400,15 +394,6 @@ const getSolWrapRentReserveLamports = async (): Promise<number> => {
 
 export const __test_refreshSolWrapRentReserveLamports = getSolWrapRentReserveLamports;
 
-const pruneExpiredTokenMetadata = (now: number): void => {
-  for (const [mint, entry] of cachedTokenMetadata.entries()) {
-    if (entry.expiresAt > now) {
-      continue;
-    }
-    cachedTokenMetadata.delete(mint);
-  }
-};
-
 const setTokenMetadataCacheEntry = (mint: string, entry: CachedTokenMetadata): void => {
   cachedTokenMetadata.delete(mint);
   cachedTokenMetadata.set(mint, entry);
@@ -422,14 +407,13 @@ const setTokenMetadataCacheEntry = (mint: string, entry: CachedTokenMetadata): v
 };
 
 const getCachedTokenMetadata = async (mint: string) => {
-  const normalizedMint = mint?.trim();
+  const normalizedMint = mint.trim();
   if (!normalizedMint) {
     throw new Error("token mint is required");
   }
 
+  // An expired entry stays until a fetch replaces it or the size limit drops it.
   const now = Date.now();
-  pruneExpiredTokenMetadata(now);
-
   const cached = cachedTokenMetadata.get(normalizedMint);
   if (cached && cached.expiresAt > now) {
     cachedTokenMetadata.delete(normalizedMint);
@@ -523,8 +507,8 @@ const wrapCallbackHandler = <TCtx extends Context>(
     try {
       await handler(ctx, next);
     } catch (error) {
-      const fallbackAction = handler.name || "callback handler";
-      const actionLabel = options.action ?? ctx.callbackQuery?.data ?? fallbackAction;
+      // Stryker disable next-line OptionalChaining: only callback query handlers are wrapped, so the context has a callback query
+      const actionLabel = options.action ?? String(ctx.callbackQuery?.data);
       if (options.errorAck) {
         console.error(`Error in ${actionLabel}:`, error);
         await safeAnswerCallbackQuery(ctx, options.errorAck);
@@ -537,7 +521,7 @@ const wrapCallbackHandler = <TCtx extends Context>(
 
 const walletMenuModule = createWalletMenuModule({
   bot,
-  telegramApiRoot,
+  telegramApiRoot: TELEGRAM_API_ROOT,
   wallet,
   getTokenManager: () => tokenManager,
   wrapCallbackHandler,
@@ -710,7 +694,7 @@ export const __test_resetGameDatabase = () => {
 
 // Test-only proxies for user-state helpers
 export const __test_setUserState = (userId: string, state: any) => setUserState(userId, state);
-export const __test_getUserState = (userId: string) => getUserState(userId, false);
+export const __test_getUserState = (userId: string) => getUserState(userId);
 export const __test_clearUserState = (userId: string) => {
   getUserState(userId, true);
 };
@@ -741,14 +725,12 @@ const createSwapAmountKeyboard = ({
 export const __test_createSwapAmountKeyboard = createSwapAmountKeyboard;
 
 const formatUsdThresholdLabel = (value: number): string => {
-  if (!Number.isFinite(value) || value <= 0) {
-    return "$0";
-  }
-
-  const needsCents = !Number.isInteger(value) && value < 1_000;
+  // A value that is not a number, or is below zero, shows as zero.
+  const amount = Number.isFinite(value) ? Math.max(value, 0) : 0;
+  const needsCents = !Number.isInteger(amount) && Math.floor(amount) < 1_000;
   const formatted = needsCents
-    ? value.toFixed(2)
-    : value.toLocaleString("en-US", { maximumFractionDigits: 0 });
+    ? amount.toFixed(2)
+    : amount.toLocaleString("en-US", { maximumFractionDigits: 0 });
   return `$${formatted}`;
 };
 
@@ -779,7 +761,7 @@ const resolveFormattedBalance = (
     };
   }
 
-  const entry = tokenBalances.find((token) => token?.mint === ticker || token?.ticker === ticker);
+  const entry = tokenBalances.find((token) => token.mint === ticker || token.ticker === ticker);
   if (!entry) {
     return { decimalBalance: 0, formattedBalance: "0" };
   }
@@ -793,37 +775,27 @@ const resolveFormattedBalance = (
 
 export const __test_resolveFormattedBalance = resolveFormattedBalance;
 
+/** A token that the user picked in the swap menu, kept under a short id for callback data. */
 interface TokenSelectionCacheEntry {
   targetToken: string;
   targetTokenAddress: string;
-  paymentToken: string;
-  tokenMetadata?: {
-    symbol: string;
-    decimals: number;
-    verified: boolean;
-  };
-  timestamp?: number;
+  decimals: number;
 }
 
 const createTokenLookupId = (): string => Math.random().toString(36).substring(2, 15);
 
 type TransactionCacheEntry = TokenSelectionCacheEntry;
 
-const isTokenSelectionCacheEntry = (
-  entry: TransactionCacheEntry | undefined,
-): entry is TokenSelectionCacheEntry =>
-  Boolean(entry && "targetToken" in entry && "targetTokenAddress" in entry);
-
 const resolveCachedTokenIdentifier = (identifier: string) => {
   const cached = transactionCache.get(identifier);
-  if (!isTokenSelectionCacheEntry(cached)) {
+  if (!cached) {
     return { identifier, ticker: identifier, mint: undefined, decimals: undefined };
   }
   return {
     identifier,
-    ticker: cached.tokenMetadata?.symbol ?? cached.targetToken,
+    ticker: cached.targetToken,
     mint: cached.targetTokenAddress,
-    decimals: cached.tokenMetadata?.decimals,
+    decimals: cached.decimals,
   };
 };
 
@@ -1047,16 +1019,19 @@ const prepareTradeQuote = async ({
       parseMode,
       keyboard: confirmKeyboard,
     });
-
-    return { txId, quote, summary };
   } catch (error) {
     console.error("Error getting swap quote:", error);
     await onError(error);
-    return null;
   }
 };
 
 type WalletCacheSnapshot = WalletCacheSnapshotData;
+
+/** How a spend amount shows SOL and token values. */
+const spendAmountFormatters = {
+  formatSol: (lamports: number) => wallet.formatSolBalance(lamports),
+  formatToken: (value: number, decimals: number) => wallet.formatTokenBalance(value, decimals),
+};
 
 type TradeAssetFactoryContext = WalletCacheSnapshot & {
   telegramId: bigint;
@@ -1133,7 +1108,7 @@ const prepareTokenTradeQuote = async ({
   const referralConfig = getReferralConfig();
 
   // Only a SOL input keeps a fee buffer. If an admin payer will cover gas (either registry says so or user picked MAX which we will force to admin payer), drop the buffer.
-  let shouldApplySolFeeBuffer =
+  const shouldApplySolFeeBuffer =
     inputIsSol &&
     !shouldSkipSolFeeBuffer(inputAsset, outputAsset.ticker, amountInput, referralConfig);
 
@@ -1165,8 +1140,7 @@ const prepareTokenTradeQuote = async ({
         decimals: inputAsset.decimals,
         solBalance: snapshot.solBalance,
         tokenBalance: inputAsset.tokenBalance,
-        formatSol: (lamports) => wallet.formatSolBalance(lamports),
-        formatToken: (value, decimals) => wallet.formatTokenBalance(value, decimals),
+        ...spendAmountFormatters,
         applySolFeeBuffer: false,
         userSolBufferLamports: USER_SOL_MAX_BUFFER_LAMPORTS,
         // With no SOL at all, a percentage or max is refused here, before the main path.
@@ -1189,12 +1163,12 @@ const prepareTokenTradeQuote = async ({
         console.warn("Failed to fetch SOL price for gasless eligibility check:", priceError);
       }
 
+      // Without a price the value is 0 USD, which is under the minimum.
       const meetsUsdThreshold =
-        solPriceUsd > 0 &&
         (probe.rawAmount / LAMPORTS_PER_SOL) * solPriceUsd >= JUPITER_GASLESS_MIN_TRADE_USD;
 
       if (meetsUsdThreshold) {
-        shouldApplySolFeeBuffer = false;
+        // The probe amount is used as it is, without the fee buffer.
         gaslessOverride = probe;
       } else {
         gaslessInsufficientMessage = buildGaslessFeeRequirementMessage();
@@ -1212,10 +1186,9 @@ const prepareTokenTradeQuote = async ({
         decimals: inputAsset.decimals,
         solBalance: snapshot.solBalance,
         tokenBalance: inputAsset.tokenBalance,
-        formatSol: (lamports) => wallet.formatSolBalance(lamports),
-        formatToken: (value, decimals) => wallet.formatTokenBalance(value, decimals),
+        ...spendAmountFormatters,
         applySolFeeBuffer: shouldApplySolFeeBuffer,
-        ...(solFeeBufferLamports !== undefined ? { solFeeBufferLamports } : {}),
+        solFeeBufferLamports,
         userSolBufferLamports: USER_SOL_MAX_BUFFER_LAMPORTS,
         insufficientSolForFeesMessage: gaslessInsufficientMessage ?? SWAP_SOL_FEES_MESSAGE,
         insufficientSolBalanceMessage,
@@ -1464,7 +1437,7 @@ const buildActiveGamesKeyboard = (
 
     inlineKeyboard.push([titleButton]);
 
-    filterActiveGameKeyboardRows(game.keyboard ?? []).forEach((row) => {
+    filterActiveGameKeyboardRows(game.keyboard).forEach((row) => {
       inlineKeyboard.push(rewriteJoinButtons(cloneInlineKeyboardRow(row), game));
     });
   });
@@ -1504,7 +1477,7 @@ const buildActiveGamesKeyboard = (
 const normalizeActiveListings = (games: ActiveGameListing[]): ActiveGameListing[] =>
   games.map((game) => ({
     ...game,
-    keyboard: cloneInlineKeyboard(game.keyboard ?? []),
+    keyboard: cloneInlineKeyboard(game.keyboard),
   }));
 
 // /public filters: `/public coinflip`, `/public giveaway`, `/public TIMBA`, or both.
@@ -1527,10 +1500,9 @@ const PUBLIC_PAGE_CALLBACK_PATTERN =
 /** Parse /public arguments. Returns undefined for no filter and null for invalid input. */
 const parsePublicGamesFilter = (args: string[]): PublicGamesFilter | undefined | null => {
   if (args.length === 0) return undefined;
-  if (args.length > 2) return null;
+  // A third argument repeats a game type or a ticker, so it is refused below.
   const filter: PublicGamesFilter = {};
-  for (const rawArg of args) {
-    const arg = rawArg.trim();
+  for (const arg of args) {
     const gameType = PUBLIC_FILTER_GAME_TYPES[arg.toLowerCase()];
     if (gameType) {
       if (filter.gameType) return null;
@@ -1602,7 +1574,7 @@ const replyWithActiveGamesMenu = async (
 
   const normalizedGames = games.map((game) => ({
     ...game,
-    keyboard: cloneInlineKeyboard(game.keyboard ?? []),
+    keyboard: cloneInlineKeyboard(game.keyboard),
   }));
   const totalGames = normalizedGames.length;
   const totalPages = Math.ceil(totalGames / ACTIVE_GAMES_PER_PAGE);
@@ -1650,7 +1622,6 @@ let gameCreatedListenerId: number | null = null;
 let playerJoinedListenerId: number | null = null;
 let playerRefundedListenerId: number | null = null;
 let rpcEndpointListenerCleanup: (() => void) | null = null;
-let programEventListenersReady = false;
 
 export const __test_setProgram = (nextProgram: TimbaProgram | undefined) => {
   program = nextProgram as TimbaProgram;
@@ -1703,7 +1674,7 @@ export const __test_shouldSkipSolFeeBuffer = shouldSkipSolFeeBuffer;
 const updateGameMessageSafely = async (
   gameAddress: string,
   _gameData: any,
-  status: string = "Completed",
+  status: string,
   winnerAddress?: string,
   totalPot?: number,
   winnerSignature?: string,
@@ -2074,8 +2045,9 @@ const processPlayerEvent = async (
   const eventTimestamp = Number(event.timestamp);
   const lastSlotInfo = gameDb.getGameLastSlotWithTimestamp(gameAddress);
 
-  // A timestamp that is not a number never compares as older.
-  if (lastSlotInfo.timestamp !== null && eventTimestamp < lastSlotInfo.timestamp) {
+  // A timestamp that is not a number never compares as older. A game without a recorded
+  // timestamp gives 0, and no event is older than 0.
+  if (eventTimestamp < Number(lastSlotInfo.timestamp)) {
     console.log(
       `⏭️ Skipping stale ${eventName} event for ${gameAddress} (event ${eventTimestamp}, recorded ${lastSlotInfo.timestamp})`,
     );
@@ -2334,8 +2306,8 @@ const COMPLETION_JOB_STALE_MS = 2 * 60 * 1000;
 const inFlightCompletionJobs = new Map<string, number>();
 
 const pruneStaleCompletionJob = (gameAddress: string, now: number): void => {
-  const startedAt = inFlightCompletionJobs.get(gameAddress);
-  if (startedAt !== undefined && now - startedAt > COMPLETION_JOB_STALE_MS) {
+  // A game without a job gives NaN, which is never over the limit.
+  if (now - Number(inFlightCompletionJobs.get(gameAddress)) > COMPLETION_JOB_STALE_MS) {
     inFlightCompletionJobs.delete(gameAddress);
   }
 };
@@ -2461,13 +2433,12 @@ const handleGameCreatedProgramEvent = async (event: GameCreatedEvent): Promise<v
     const gameData = await gameManager.ensureGameDataFromChain(gameAddress);
     if (!gameData || gameData.status.toLowerCase() !== "active") return;
 
-    const existingChats = new Set(gameDb.getGameMessages(gameAddress).map(({ chatId }) => chatId));
-    if (typeof gameData.chat_id === "number") {
-      existingChats.add(gameData.chat_id);
-    }
-
+    // The chat of the game and the chats that already show the game get no copy.
+    const existingChats = new Set([
+      gameData.chat_id,
+      ...gameDb.getGameMessages(gameAddress).map(({ chatId }) => chatId),
+    ]);
     const targetChatIds = subscribedChatIds.filter((chatId) => !existingChats.has(chatId));
-    if (targetChatIds.length === 0) return;
 
     const creatorAddress = event.creator.toString();
     const results = await Promise.allSettled(
@@ -2635,7 +2606,6 @@ const unregisterProgramEventListeners = async (): Promise<boolean> => {
     );
   }
 
-  programEventListenersReady = false;
   return allListenersRemoved;
 };
 
@@ -2662,7 +2632,6 @@ const registerProgramEventListeners = async (): Promise<void> => {
     }
 
     console.log("Program event listeners set up successfully");
-    programEventListenersReady = true;
   } catch (error) {
     console.error("❌ Failed to register program event listeners:", error);
     await unregisterProgramEventListeners();
@@ -2674,8 +2643,8 @@ const attachRpcEndpointFailoverHandler = (): void => {
   rpcEndpointListenerCleanup?.();
   try {
     rpcEndpointListenerCleanup = wallet.onRpcEndpointChange(({ endpoint, previousEndpoint }) => {
-      const hasActiveListeners = hasActiveProgramEventListenerHandles();
-      if ((!programEventListenersReady && !hasActiveListeners) || !program) {
+      // A handle that could not be removed also counts: the restart tries to remove it again.
+      if (!hasActiveProgramEventListenerHandles() || !program) {
         return;
       }
 
@@ -2710,13 +2679,11 @@ export const __test_getProgramEventListenerState = () => ({
   gameCompletedListenerId,
   playerJoinedListenerId,
   playerRefundedListenerId,
-  programEventListenersReady,
 });
 export const __test_resetProgramEventState = async (): Promise<void> => {
   await unregisterProgramEventListeners();
   rpcEndpointListenerCleanup?.();
   rpcEndpointListenerCleanup = null;
-  programEventListenersReady = false;
   sleep = defaultSleep;
 };
 
@@ -2732,10 +2699,6 @@ type CompletionDetails = {
 };
 
 const toBase58String = (value: unknown): string => {
-  if (typeof value === "string") {
-    return value;
-  }
-
   const candidate = value as { toBase58?: () => string } | null | undefined;
   if (typeof candidate?.toBase58 === "function") {
     return candidate.toBase58();
@@ -2753,17 +2716,15 @@ const bnLikeToNumber = (value: unknown): number | undefined => {
     return Number(value);
   }
 
-  if (typeof value !== "object" || value === null) {
+  if (typeof value !== "object") {
     return undefined;
   }
 
-  const candidate = value as { toNumber?: () => number };
-  if (typeof candidate.toNumber === "function") {
-    try {
-      return candidate.toNumber();
-    } catch {
-      // Fall through to string parsing if the number is too large
-    }
+  try {
+    return (value as { toNumber: () => number }).toNumber();
+  } catch {
+    // Without toNumber(), or with a number too large for it, read the text instead.
+    // The text of null is not a number.
   }
 
   const numericValue = Number(String(value));
@@ -2872,11 +2833,11 @@ let completionHistoryFetcher: (gameAddress: string) => Promise<CompletionDetails
   fetchCompletionDetailsFromHistory;
 
 // Only used by fetchCompletionDetailsFromHistory, which returns early without a program.
-const getDefaultCompletionEventParserFactory = () => () => ({
-  parseLogs: (logs: string[]) => parseProgramEventLogs(program.programId, logs),
+const defaultCompletionEventParserFactory = (): EventParserLike => ({
+  parseLogs: (logs) => parseProgramEventLogs(program.programId, logs),
 });
 
-let completionEventParserFactory: () => EventParserLike = getDefaultCompletionEventParserFactory();
+let completionEventParserFactory: () => EventParserLike = defaultCompletionEventParserFactory;
 
 export const __test_setCompletionHistoryFetcher = (fetcher: typeof completionHistoryFetcher) => {
   completionHistoryFetcher = fetcher;
@@ -2893,7 +2854,7 @@ export const __test_setCompletionEventParserFactory = (
 };
 
 export const __test_resetCompletionEventParserFactory = () => {
-  completionEventParserFactory = getDefaultCompletionEventParserFactory();
+  completionEventParserFactory = defaultCompletionEventParserFactory;
 };
 
 export const __test_parseCompletionEventFromLogs = (
@@ -2931,7 +2892,6 @@ const cleanupOrphanedGame = async (gameAddress: string): Promise<void> => {
       completionDetails.winnerAmount,
     );
 
-    // Stryker disable next-line ConditionalExpression,BooleanLiteral,BlockStatement: this only chooses whether to log
     if (!processed) {
       console.log(
         `⏳ Skipping orphaned cleanup replay for ${gameAddress}; completion already running`,
@@ -2992,7 +2952,7 @@ const fetchTokenPriceUSD = async ({ tokenMint }: { tokenMint: string }): Promise
 };
 
 const gameSetupModule = createGameSetupModule({
-  hasGameCreationRequest: (...args) => gameManager?.hasGameCreationRequest?.(...args) ?? false,
+  hasGameCreationRequest: (...args) => gameManager.hasGameCreationRequest(...args),
   wallet,
   getTokenManager: () => tokenManager,
   getDefaultTokenMetadata,
@@ -3028,7 +2988,6 @@ const gameCommandsModule = createGameCommandsModule({
     getTokenMetadata: (mint) => wallet.getTokenMetadata(mint),
     formatTokenBalance: (amount, decimals) => wallet.formatTokenBalance(amount, decimals),
     getBalance: (telegramId) => wallet.getBalance(telegramId),
-    formatSolBalance: (lamports) => wallet.formatSolBalance(lamports),
   },
   getTokenPolicyMinimumAmount: (tokenMint, decimalsHint) =>
     getTokenPolicyMinimumAmount(tokenMint, decimalsHint),
@@ -3036,9 +2995,9 @@ const gameCommandsModule = createGameCommandsModule({
     createGame: (...args) => gameManager.createGame(...args),
     createGameMessage: (...args) => gameManager.createGameMessage(...args),
     recoverPendingGameCreationByAddress: (...args) =>
-      gameManager?.recoverPendingGameCreationByAddress?.(...args) ?? Promise.resolve(false),
-    clearPendingGameCreation: (gameAddress) => gameManager?.clearPendingGameCreation?.(gameAddress),
-    hasGameCreationRequest: (...args) => gameManager?.hasGameCreationRequest?.(...args) ?? false,
+      gameManager.recoverPendingGameCreationByAddress(...args),
+    clearPendingGameCreation: (gameAddress) => gameManager.clearPendingGameCreation(gameAddress),
+    hasGameCreationRequest: (...args) => gameManager.hasGameCreationRequest(...args),
     ownsPendingCreationMessage: (gameAddress, chatId, messageId) =>
       gameManager.ownsPendingCreationMessage(gameAddress, chatId, messageId),
   },
@@ -3048,7 +3007,7 @@ const gameCommandsModule = createGameCommandsModule({
     startInteractiveGameSetup(ctx, telegramId, copy, tokenOverride),
   resolveCommandTokenOverride: (tokenInput, chatId) =>
     resolveGameCommandTokenOverride(tokenInput, chatId),
-  getRequiredTelegramIdForContext: (ctx, label) => getRequiredTelegramIdForContext(ctx, label),
+  getRequiredTelegramIdForContext: (ctx) => getRequiredTelegramIdForContext(ctx),
   gameSetupCopy: GAME_SETUP_COPY,
   getChatGameSettings: (chatId) => chatDb.getChatGameSettings(chatId),
   get usernames() {
@@ -3101,13 +3060,8 @@ const isUserGroupAdmin = async (ctx: Context, userId: number): Promise<boolean> 
   }
 };
 
-const replyToMessage = async (
-  ctx: Context,
-  text: string,
-  parseMode: "HTML" | "MarkdownV2" = "HTML",
-  signal?: AbortSignal,
-): Promise<void> => {
-  await ctx.reply(text, { parse_mode: parseMode }, signal);
+const replyToMessage = async (ctx: Context, text: string, signal?: AbortSignal): Promise<void> => {
+  await ctx.reply(text, { parse_mode: "HTML" }, signal);
 };
 
 export const __test_getBuyAlertBotUsername = (
@@ -3165,11 +3119,10 @@ const chatDefaultsModule = createChatDefaultsModule({
     return gameDb;
   },
   getTokenManager: () => tokenManager,
-  getGameManager: () => gameManager,
   wrapCallbackHandler,
   getOracleMaxPlayers,
   isUserGroupAdmin,
-  replyToMessage: (ctx, text, signal) => replyToMessage(ctx, text, "HTML", signal),
+  replyToMessage,
   replyErrorToMessage,
   buyAlerts: buyAlertService,
   network: (chatId) => evmRuntime?.network(chatId),
@@ -3264,7 +3217,6 @@ const validateAndProcessTransaction = async (
           signature: txString,
           networkOverride: process.env["RPC_URL"],
           linkText: "🔗 View transaction",
-          format: "html",
         });
 
         // The link and its URL are always given together.
@@ -3275,12 +3227,12 @@ const validateAndProcessTransaction = async (
         }
       }
 
-      const chatId = ctx.chat?.id;
-      if (chatId === undefined) throw new Error("Missing chat for confirmation delivery");
-      await ctx.api.editMessageText(chatId, processingMsg.message_id, successMessage, {
-        parse_mode: "HTML",
-        link_preview_options: { is_disabled: disablePreview },
-      });
+      await ctx.api.editMessageText(
+        processingMsg.chat.id,
+        processingMsg.message_id,
+        successMessage,
+        { parse_mode: "HTML", link_preview_options: { is_disabled: disablePreview } },
+      );
     },
   );
   if (!delivered) {
@@ -3542,8 +3494,12 @@ const registerCaseInsensitiveCommand =
 
 registerCaseInsensitiveCommand("deposit", "Add funds to your wallet")(lightningDeposits.open);
 
-/** Menu order, grouped wallet → games → info → settings. */
+/**
+ * Menu order, grouped wallet → games → info → settings. Each menu command must be in
+ * this list: a command that is not sorts first.
+ */
 const BOT_MENU_ORDER = [
+  // Stryker disable next-line StringLiteral: a command that is not in the list sorts first, and this command is the first
   "balance",
   "wallet",
   "deposit",
@@ -3563,14 +3519,9 @@ const BOT_MENU_ORDER = [
 const PRIVATE_ONLY_MENU_COMMANDS = new Set(["deposit"]);
 const GROUP_ONLY_MENU_COMMANDS = new Set(["leaderboard"]);
 
-const menuRank = (command: string): number => {
-  const index = BOT_MENU_ORDER.indexOf(command);
-  return index === -1 ? BOT_MENU_ORDER.length : index;
-};
-
-const getBotMenuCommands = (scope: "all" | "private" | "group" = "all") =>
+const getBotMenuCommands = (scope?: "private" | "group") =>
   caseInsensitiveCommands
-    .toElementals("default")
+    .toElementals()
     .filter(({ command }) => botMenuCommandNames.has(command))
     .filter(({ command }) => {
       if (scope === "private") return !GROUP_ONLY_MENU_COMMANDS.has(command);
@@ -3578,7 +3529,7 @@ const getBotMenuCommands = (scope: "all" | "private" | "group" = "all") =>
       return true;
     })
     .map(({ command, description }) => ({ command, description }))
-    .sort((a, b) => menuRank(a.command) - menuRank(b.command));
+    .sort((a, b) => BOT_MENU_ORDER.indexOf(a.command) - BOT_MENU_ORDER.indexOf(b.command));
 
 export const __test_getRegisteredBotCommands = getBotMenuCommands;
 
@@ -3603,7 +3554,7 @@ const resolveEvmSolanaToken = async (token: string | undefined, chatId: number) 
 /** Hand a game command the EVM bot did not take back to the Solana handlers. */
 const dispatchSolanaGameCommand = async (ctx: Context) => {
   // Stryker disable next-line OptionalChaining: the EVM bot passes only a rebuilt command message with text, and a split has a first item
-  const command = ctx.message?.text?.split(/\s+/)[0]?.toLowerCase().split("@")[0];
+  const command = ctx.message?.text?.split(/\s/)[0]?.toLowerCase().split("@")[0];
   if (command === "/cf" || command === "/coinflip")
     await handleCoinflipCommand(ctx as Context & { message?: any }, createCoinflipDeps());
   else await handleGiveawayCommand(ctx as Context & { message?: any });
@@ -3627,13 +3578,20 @@ export const __test_evmGameDefaults = evmGameDefaults;
 export const __test_resolveEvmSolanaToken = resolveEvmSolanaToken;
 export const __test_dispatchSolanaGameCommand = dispatchSolanaGameCommand;
 
-const evmRuntime = createEvmRuntime(bot);
+let evmRuntime = createEvmRuntime(bot);
+
+export const __test_setEvmRuntime = (runtime: ReturnType<typeof createEvmRuntime>): void => {
+  evmRuntime = runtime;
+};
 
 bot.use(caseInsensitiveCommands);
 
+/** The text of a command message. A command that came as a media caption has no text. */
+// Stryker disable next-line OptionalChaining: only Telegram messages are fetched, so a command always has a message
+const commandText = (ctx: Context): string | undefined => ctx.message?.text;
+
 const openWallet = async (ctx: Context) => {
-  // Stryker disable next-line OptionalChaining: only Telegram messages are fetched, so a command always has a message
-  const buyMint = parseBuyAlertStartText(ctx.message?.text);
+  const buyMint = parseBuyAlertStartText(commandText(ctx));
   // Stryker disable next-line OptionalChaining: a message always has a chat
   if (buyMint && ctx.chat?.type === "private") {
     await handleBuyAlertDeepLink(buyMint, {
@@ -3682,7 +3640,7 @@ const faucetModule = createFaucetModule({
   parseAmount: (args, index, chatId, context) =>
     tokenManager.parseAmount(args, index, chatId, context),
   inferMaxPlayers,
-  getRequiredTelegramId: getRequiredTelegramIdForContext,
+  getRequiredTelegramId: (ctx) => getRequiredTelegramIdForContext(ctx),
   getBalance: (telegramId, parsed) =>
     parsed.isSol
       ? wallet.getBalance(telegramId, { forceFresh: true })
@@ -3724,12 +3682,11 @@ registerCaseInsensitiveCommand(
   ["withdraw", "wh"],
   "Send tokens to another wallet",
 )(async (ctx: Context) => {
-  // Stryker disable next-line StringLiteral: the label only names the action in an error message
-  const telegramId = await getRequiredTelegramIdForContext(ctx, "withdraw command");
+  const telegramId = await getRequiredTelegramIdForContext(ctx);
   if (telegramId == null) {
     return;
   }
-  const args = ctx.message?.text?.split(" ");
+  const args = commandText(ctx)?.split(" ");
 
   if (!args || args.length < 3) {
     return replyUsageError(
@@ -3738,17 +3695,10 @@ registerCaseInsensitiveCommand(
     );
   }
 
-  const addressArg = args[1];
-  if (!addressArg) {
-    return replyErrorToMessage(
-      ctx,
-      "Invalid wallet address. Please provide a valid Solana address.",
-    );
-  }
-
   let toAddress: PublicKey;
   try {
-    toAddress = new PublicKey(addressArg);
+    // A missing or empty address is not a valid key, so it gets the same answer.
+    toAddress = new PublicKey(String(args[1]));
   } catch {
     return replyErrorToMessage(
       ctx,
@@ -3847,8 +3797,7 @@ const TIP_USAGE_MESSAGE =
   "Usage: Reply to a user's message or use /tip @username &lt;amount&gt; [TOKEN|USD] (or use $ for USD, e.g. /tip @username $10 WBTC)";
 
 const handleTipCommand = async (ctx: Context): Promise<void> => {
-  // Stryker disable next-line StringLiteral: the label only names the action in an error message
-  const telegramId = await getRequiredTelegramIdForContext(ctx, "tip command");
+  const telegramId = await getRequiredTelegramIdForContext(ctx);
   if (telegramId == null) {
     return;
   }
@@ -3857,7 +3806,7 @@ const handleTipCommand = async (ctx: Context): Promise<void> => {
   // Stryker disable next-line OptionalChaining: a command always has a message
   const repliedMessage = message?.reply_to_message;
   // A caption command has no text, so it gets the usage message.
-  const args = (message?.text ?? "").trim().split(/\s+/);
+  const args = (commandText(ctx) ?? "").trim().split(/\s+/);
 
   if (!repliedMessage?.from && args.length < 2) {
     return replyUsageError(ctx, TIP_USAGE_MESSAGE);
@@ -4051,7 +4000,7 @@ registerCaseInsensitiveCommand(
 )(async (ctx: Context) => {
   if (!ctx.from || !ctx.chat) return;
 
-  const args = ctx.message?.text?.split(" ");
+  const args = commandText(ctx)?.split(" ");
   await chatDefaultsModule.handleDefaultCommand(ctx, args);
 });
 
@@ -4100,8 +4049,7 @@ registerCaseInsensitiveCommand(
 });
 
 const handleActiveCommand = async (ctx: Context) => {
-  // Stryker disable next-line StringLiteral: the label only names the action in an error message
-  const telegramId = await getRequiredTelegramIdForContext(ctx, "active command");
+  const telegramId = await getRequiredTelegramIdForContext(ctx);
   if (telegramId == null) {
     return;
   }
@@ -4129,13 +4077,12 @@ const handleActiveCommand = async (ctx: Context) => {
 registerCaseInsensitiveCommand("active", "Games in progress")(handleActiveCommand);
 
 const handlePublicCommand = async (ctx: Context) => {
-  // Stryker disable next-line StringLiteral: the label only names the action in an error message
-  const telegramId = await getRequiredTelegramIdForContext(ctx, "public command");
+  const telegramId = await getRequiredTelegramIdForContext(ctx);
   if (telegramId == null) {
     return;
   }
 
-  const args = ctx.message?.text?.trim().split(/\s+/).slice(1) ?? [];
+  const args = commandText(ctx)?.trim().split(/\s+/).slice(1) ?? [];
   const filter = parsePublicGamesFilter(args);
   if (filter === null) {
     await replyErrorToMessage(ctx, PUBLIC_FILTER_USAGE);
@@ -4180,8 +4127,7 @@ registerCaseInsensitiveCommand(
   "games",
   "Your recent games",
 )(async (ctx: Context) => {
-  // Stryker disable next-line StringLiteral: the label only names the action in an error message
-  const telegramId = await getRequiredTelegramIdForContext(ctx, "games command");
+  const telegramId = await getRequiredTelegramIdForContext(ctx);
   if (telegramId == null) {
     return;
   }
@@ -4334,7 +4280,7 @@ const handleActivePageCallback = async (ctx: Context) => {
       : await gameManager.getUserActiveGames(ctx, BigInt(ctx.from.id));
     const normalizedGames: ActiveGameListing[] = activeGames.map((game) => ({
       ...game,
-      keyboard: cloneInlineKeyboard(game.keyboard ?? []),
+      keyboard: cloneInlineKeyboard(game.keyboard),
     }));
 
     const totalGames = normalizedGames.length;
@@ -4469,9 +4415,9 @@ const rankLeaderboardPlayers = async (
           tokenMint: priceMint,
         });
 
-        if (lookup?.price && Number.isFinite(lookup.price) && lookup.price > 0) {
-          priceMap.set(mint, { price: lookup.price, decimals });
-        }
+        // A token without a usable price (none, endless or negative) counts as 0 USD.
+        const price = lookup?.price ?? 0;
+        priceMap.set(mint, { price: Number.isFinite(price) ? Math.max(price, 0) : 0, decimals });
       } catch (error) {
         console.warn(`Could not get price for token ${mint}:`, error);
       }
@@ -4795,19 +4741,18 @@ registerCaseInsensitiveCommand(
   }
 });
 
-bot.callbackQuery(
-  /^finance:(7d|30d|90d)$/,
-  wrapCallbackHandler(
-    async (ctx: Context) => {
-      // Stryker disable next-line OptionalChaining: the route pattern always sets the match
-      const period = ctx.match?.[1];
-      if (period === "7d" || period === "30d" || period === "90d") {
+const FINANCE_PERIODS: readonly FinancePeriod[] = ["7d", "30d", "90d"];
+for (const period of FINANCE_PERIODS) {
+  bot.callbackQuery(
+    `finance:${period}`,
+    wrapCallbackHandler(
+      async (ctx: Context) => {
         await financeHandlers.handleCallback(ctx, period);
-      }
-    },
-    { action: "finance report", errorAck: "Unable to load finance report" },
-  ),
-);
+      },
+      { action: "finance report", errorAck: "Unable to load finance report" },
+    ),
+  );
+}
 
 const adminStatusCommand = createAdminStatusCommand({
   getRpcEndpoints: () => {
@@ -5045,7 +4990,8 @@ const handleSolWsolSwap = async (
   const telegramId = BigInt(transaction.userId);
   const fallbackAmountLabel = resolvedDeps.wallet.formatSolBalance(amountLamports);
 
-  if (transaction.fromToken === "SOL" && transaction.toToken === "WSOL") {
+  // The caller passes only SOL → WSOL and WSOL → SOL, so the source token decides.
+  if (transaction.fromToken === "SOL") {
     const result = await resolvedDeps.executeWrapFlow(telegramId, amountLamports, {
       onProcessing: async (formattedAmount) => {
         const amountLabel = escapeHtml(formattedAmount ?? fallbackAmountLabel);
@@ -5091,7 +5037,7 @@ const handleSolWsolSwap = async (
       },
     });
 
-    if (result.status === "success" && result.deliveryFailed) {
+    if ("deliveryFailed" in result) {
       await notifyConfirmedWalletTransaction(ctx, result.signature);
     } else {
       await resolvedDeps.safeAnswerCallbackQuery(
@@ -5148,7 +5094,7 @@ const handleSolWsolSwap = async (
     },
   });
 
-  if (result.status === "success" && result.deliveryFailed) {
+  if ("deliveryFailed" in result) {
     await notifyConfirmedWalletTransaction(ctx, result.signature);
   } else {
     await resolvedDeps.safeAnswerCallbackQuery(
@@ -5263,7 +5209,6 @@ bot.callbackQuery(/^confirm_swap_/, async (ctx) => {
         networkOverride: process.env["RPC_URL"],
         label: "Jupiter: ",
         linkText: "🔗 View transaction",
-        format: "html",
       });
       if (jupiterLink) {
         linkLines.push(jupiterLink);
@@ -5298,7 +5243,6 @@ bot.callbackQuery(/^confirm_swap_/, async (ctx) => {
 
 registerWalletActionMenuHandler({
   callback: "cmd_swap",
-  logLabel: "cmd_swap",
   errorAck: "❌ Error loading swap menu",
   resolve: async () => ({
     menuOptions: {
@@ -5319,9 +5263,7 @@ registerWalletActionMenuHandler({
           const rawValue =
             token.rawBalance !== undefined
               ? Number.parseFloat(String(token.rawBalance))
-              : token.balance > 0
-                ? token.balance
-                : 0;
+              : token.balance;
           return Number.isFinite(rawValue) && rawValue > 0;
         },
         tokenCallback: (token) => {
@@ -5329,12 +5271,7 @@ registerWalletActionMenuHandler({
           transactionCache.setWithTTL(tokenId, {
             targetToken: token.ticker,
             targetTokenAddress: token.mint,
-            paymentToken: token.ticker,
-            tokenMetadata: {
-              symbol: token.ticker,
-              decimals: token.decimals,
-              verified: getVerifiedTokenMints().has(token.mint),
-            },
+            decimals: token.decimals,
           });
           return `swap_from_${tokenId}`;
         },
@@ -5626,8 +5563,8 @@ registerCallbackPrefixHandler(
       }
 
       const cachedEntry = transactionCache.get(toToken);
-      if (isTokenSelectionCacheEntry(cachedEntry)) {
-        const displayToken = cachedEntry.tokenMetadata?.symbol ?? cachedEntry.targetToken;
+      if (cachedEntry) {
+        const displayToken = cachedEntry.targetToken;
         await showSwapAmountSelection(ctx, fromToken, displayToken, {
           toTokenIdentifier: toToken,
         });
@@ -5674,25 +5611,23 @@ registerCallbackPrefixHandler(
     );
 
     try {
-      const cachedTarget = transactionCache.get(toTokenIdentifier);
-      const selection = isTokenSelectionCacheEntry(cachedTarget) ? cachedTarget : undefined;
-      const displayToToken = selection
-        ? (selection.tokenMetadata?.symbol ?? selection.targetToken)
-        : toTokenIdentifier.toUpperCase();
+      const selection = transactionCache.get(toTokenIdentifier);
+      const displayToToken = selection?.targetToken ?? toTokenIdentifier.toUpperCase();
 
       // A token picked by lookup or from a buy alert quotes its own mint and decimals.
       const quoteOverrides = {
         toMint: selection?.targetTokenAddress,
-        toDecimals: selection?.tokenMetadata?.decimals,
+        toDecimals: selection?.decimals,
       };
 
-      if (amount === "CUSTOM") {
-        const userId = getTelegramIdString(ctx);
-        if (!userId) return;
+      // Stryker disable next-line StringLiteral: the label only names the action in a log line
+      const telegramId = await resolveTelegramIdOrRespond(ctx, "swap amount selection");
+      if (telegramId == null) return;
 
+      if (amount === "CUSTOM") {
         await showCustomAmountPrompt({
           ctx,
-          userId,
+          userId: telegramId.toString(),
           title: "✏️ <b>Custom Amount</b>",
           tokenLines: [`<b>Swap:</b> ${escapeHtml(source.ticker)} → ${escapeHtml(displayToToken)}`],
           instructions: [
@@ -5713,10 +5648,6 @@ registerCallbackPrefixHandler(
         await safeAnswerCallbackQuery(ctx, "Send amount as message");
         return;
       }
-
-      // Stryker disable next-line StringLiteral: the label only names the action in a log line
-      const telegramId = await resolveTelegramIdOrRespond(ctx, "swap amount selection");
-      if (telegramId == null) return;
 
       // The quote screen shows its own progress; the toast only covers slow starts.
       await answerCallbackWithGrace(
@@ -5793,12 +5724,7 @@ const openBuyAlertSwapUi = async (
   transactionCache.setWithTTL(tokenCacheId, {
     targetToken: tokenSymbol,
     targetTokenAddress: args.mint,
-    paymentToken: "SOL",
-    tokenMetadata: {
-      symbol: tokenSymbol,
-      decimals: args.decimals,
-      verified: true,
-    },
+    decimals: args.decimals,
   });
 
   await showSwapAmountSelection(ctx, "SOL", escapeHtml(tokenSymbol), {
@@ -5815,7 +5741,6 @@ bot.callbackQuery(
         openPrivateSwap: async ({ userId, ...args }) => {
           const dmCtx = {
             from: { id: userId },
-            chat: { id: userId, type: "private" as const },
             api: bot.api,
             reply: (text: string, extra?: Record<string, unknown>) =>
               bot.api.sendMessage(userId, text, extra as never),
@@ -5840,7 +5765,7 @@ const showSwapQuoteAndConfirmation = async (
   fromTokenIdentifier: string,
   toToken: string,
   amount: string,
-  telegramId: bigint | undefined,
+  userId: bigint,
   overrides: {
     fromMint?: string;
     fromDecimals?: number;
@@ -5853,7 +5778,6 @@ const showSwapQuoteAndConfirmation = async (
   const fromToken = source.ticker;
   overrides.fromMint = overrides.fromMint ?? source.mint;
   overrides.fromDecimals = overrides.fromDecimals ?? source.decimals;
-  const userId = telegramId || getTelegramId(ctx);
   const cancelCallback = `swap_to_${fromTokenIdentifier}_${toToken}`;
   const retryOverrides = { ...overrides };
 
@@ -5880,17 +5804,14 @@ const showSwapQuoteAndConfirmation = async (
       telegramId: userId,
       amountInput: amount,
       inputFactory: async ({ tokenBalances }) => {
-        const inputMint =
-          overrides.fromMint ?? (await tokenManager.resolveMintForTicker(fromToken));
-        if (!inputMint) {
-          throw new Error(`Unsupported token pair: ${fromToken} → ${toToken}`);
-        }
+        const inputMint = required(
+          overrides.fromMint ?? (await tokenManager.resolveMintForTicker(fromToken)),
+          `Unsupported token pair: ${fromToken} → ${toToken}`,
+        );
 
-        const balanceEntry =
-          fromToken === "SOL"
-            ? undefined
-            : // Match the resolved mint only. Two tokens can share a ticker.
-              tokenBalances.find((token) => token.mint === inputMint);
+        // Match the resolved mint only. Two tokens can share a ticker. A SOL amount uses
+        // the native balance, also when the wallet has a wrapped SOL account.
+        const balanceEntry = tokenBalances.find((token) => token.mint === inputMint);
         const decimals =
           overrides.fromDecimals ??
           (fromToken === "SOL"
@@ -5905,10 +5826,10 @@ const showSwapQuoteAndConfirmation = async (
         };
       },
       outputFactory: async () => {
-        const outputMint = overrides.toMint ?? (await tokenManager.resolveMintForTicker(toToken));
-        if (!outputMint) {
-          throw new Error(`Unsupported token pair: ${fromToken} → ${toToken}`);
-        }
+        const outputMint = required(
+          overrides.toMint ?? (await tokenManager.resolveMintForTicker(toToken)),
+          `Unsupported token pair: ${fromToken} → ${toToken}`,
+        );
         const decimals =
           overrides.toDecimals ??
           (toToken === "SOL" ? 9 : (await getCachedTokenMetadata(outputMint)).decimals);
@@ -6025,6 +5946,19 @@ const answerRefusedPromptReply = async (
   return true;
 };
 
+/**
+ * Takes a prompt for one message. Returns the lock id, or undefined when another message
+ * is filling the prompt.
+ */
+const lockInputSession = (
+  sessionKey: string,
+  userId: string,
+  messageId: number,
+): string | undefined => {
+  const lockerId = `${userId}:${messageId}`;
+  return markInputSessionProcessing(sessionKey, lockerId) ? lockerId : undefined;
+};
+
 // Handle text messages when user is in input state
 bot.on("message:text", async (ctx, next) => {
   const userId = getTelegramIdString(ctx);
@@ -6032,16 +5966,9 @@ bot.on("message:text", async (ctx, next) => {
     return await next();
   }
 
-  // Check if the message is a reply to a prompting message
-  const replyToMessageId = ctx.message?.reply_to_message?.message_id;
-  if (!replyToMessageId) {
-    return await next();
-  }
-
-  // Construct session key from chat and message ID
-  const sessionKey = `${ctx.chat?.id || 0}_${replyToMessageId}`;
-
-  // Check for input session
+  // A prompt is stored under its chat and its message. A message that replies to nothing
+  // gives a key that no prompt has.
+  const sessionKey = `${ctx.chat.id}_${ctx.message.reply_to_message?.message_id}`;
   const inputSession = getInputSession(sessionKey);
   if (!inputSession) {
     return await next(); // Not waiting for input, continue to other handlers
@@ -6062,11 +5989,8 @@ bot.on("message:text", async (ctx, next) => {
     return;
   }
 
-  const lockerSuffix = ctx.message?.message_id ?? ctx.update?.update_id ?? Date.now();
-  const lockerId = `${userId}:${lockerSuffix}`;
-  const locked = markInputSessionProcessing(sessionKey, lockerId);
-
-  if (!locked) {
+  const lockerId = lockInputSession(sessionKey, userId, ctx.message.message_id);
+  if (!lockerId) {
     return;
   }
 
@@ -6083,7 +6007,9 @@ bot.on("message:text", async (ctx, next) => {
       await handleSwapToTokenInput(ctx, inputSession, userMessage);
     } else if (inputSession.type === "swap_custom_amount") {
       await handleSwapCustomAmountInput(ctx, inputSession, userMessage);
-    } else if (inputSession.type === "chat_defaults") {
+    } else {
+      // The Lightning handler runs before this one and takes its own prompts, so only a
+      // chat defaults prompt is left.
       await chatDefaultsModule.handleSettingsInput(ctx, inputSession, userMessage, {
         key: sessionKey,
         lockerId,
@@ -6117,23 +6043,22 @@ bot.on("message:text", async (ctx, next) => {
 
 // Handle media messages (video, photo, animation) for chat defaults video ID settings
 const handleMediaForChatDefaults = async (
-  ctx: Context,
-  mediaType: "video" | "photo" | "animation" | "document",
+  ctx: Filter<Context, "message">,
+  sentAsDocument = false,
 ) => {
   const userId = getTelegramIdString(ctx);
   if (!userId) {
     return;
   }
 
-  const replyToMessageId = ctx.message?.reply_to_message?.message_id;
-  const chatId = typeof ctx.chat?.id === "number" ? ctx.chat.id : 0;
-  let sessionKey = replyToMessageId ? `${chatId}_${replyToMessageId}` : "";
-  let inputSession = sessionKey ? getInputSession(sessionKey) : undefined;
+  const chatId = ctx.chat.id;
+  let sessionKey = `${chatId}_${ctx.message.reply_to_message?.message_id}`;
+  let inputSession = getInputSession(sessionKey);
 
-  if (!inputSession || inputSession.type !== "chat_defaults") {
+  if (inputSession?.type !== "chat_defaults") {
+    // Only a chat defaults prompt has a media setting.
     const fallback = findInputSession(
       (_key, session) =>
-        session.type === "chat_defaults" &&
         session.chatId === chatId &&
         session.initiatorId === userId &&
         // A prompt that refused a reply takes only a direct reply, not any later media.
@@ -6167,17 +6092,13 @@ const handleMediaForChatDefaults = async (
     return;
   }
 
-  const lockerSuffix = ctx.message?.message_id ?? ctx.update?.update_id ?? Date.now();
-  const lockerId = `${userId}:${lockerSuffix}`;
-  const locked = markInputSessionProcessing(sessionKey, lockerId);
-
-  if (!locked) {
+  const lockerId = lockInputSession(sessionKey, userId, ctx.message.message_id);
+  if (!lockerId) {
     return;
   }
 
   try {
-    // Each handler is registered for its own media type, so the media is present.
-    if (mediaType === "document") {
+    if (sentAsDocument) {
       // The prompt stays open for a direct reply. Mark it before awaiting Telegram.
       markInputSessionReplyOnly(sessionKey);
       await replyEphemeralToSender(
@@ -6211,22 +6132,22 @@ const handleMediaForChatDefaults = async (
 };
 
 bot.on("message:video", async (ctx, next) => {
-  await handleMediaForChatDefaults(ctx, "video");
+  await handleMediaForChatDefaults(ctx);
   await next();
 });
 
 bot.on("message:photo", async (ctx, next) => {
-  await handleMediaForChatDefaults(ctx, "photo");
+  await handleMediaForChatDefaults(ctx);
   await next();
 });
 
 bot.on("message:animation", async (ctx, next) => {
-  await handleMediaForChatDefaults(ctx, "animation");
+  await handleMediaForChatDefaults(ctx);
   await next();
 });
 
 bot.on("message:document", async (ctx, next) => {
-  await handleMediaForChatDefaults(ctx, "document");
+  await handleMediaForChatDefaults(ctx, true);
   await next();
 });
 
@@ -6263,11 +6184,11 @@ const handleSwapToTokenInput = async (ctx: any, userState: any, tokenInput: stri
   });
 
   try {
-    const resolved = await tokenManager.resolveSwapToken(trimmedInput);
-    if (!resolved) {
+    const resolved = required(
+      await tokenManager.resolveSwapToken(trimmedInput),
       // Stryker disable next-line StringLiteral: this error only goes to the log
-      throw new Error(`Token "${trimmedInput}" not found. Try using the contract address.`);
-    }
+      `Token "${trimmedInput}" not found. Try using the contract address.`,
+    );
 
     const decimals = Number(resolved.decimals);
     if (!Number.isFinite(decimals) || decimals < 0) {
@@ -6276,24 +6197,15 @@ const handleSwapToTokenInput = async (ctx: any, userState: any, tokenInput: stri
 
     const tokenSymbol = resolved.isNativeSol ? "SOL" : resolved.token_ticker.toUpperCase();
 
-    const metadata: SwapTokenMetadata = {
-      symbol: tokenSymbol,
-      address: resolved.token_mint,
-      decimals,
-      // Stryker disable next-line BooleanLiteral: nothing reads tokenMetadata.verified
-      verified: !resolved.newlyDiscovered,
-    };
-
     const tokenCacheId = createTokenLookupId();
     transactionCache.setWithTTL(tokenCacheId, {
-      targetToken: metadata.symbol,
-      targetTokenAddress: metadata.address,
-      paymentToken: fromToken,
-      tokenMetadata: metadata,
+      targetToken: tokenSymbol,
+      targetTokenAddress: resolved.token_mint,
+      decimals,
     });
 
     // The text handler ends the prompt after this returns.
-    await showSwapAmountSelection(ctx, fromToken, metadata.symbol, {
+    await showSwapAmountSelection(ctx, fromToken, tokenSymbol, {
       toTokenIdentifier: tokenCacheId,
     });
   } catch (error) {
@@ -6337,8 +6249,8 @@ export const __test_handleSwapToTokenInput = handleSwapToTokenInput;
  * Handle swap custom amount input
  */
 const handleSwapCustomAmountInput = async (ctx: any, userState: any, amount: string) => {
-  const fromToken = typeof userState.fromToken === "string" ? userState.fromToken : undefined;
-  const toTokenIdentifier = typeof userState.toToken === "string" ? userState.toToken : undefined;
+  const fromToken: string | undefined = userState.fromToken;
+  const toTokenIdentifier: string | undefined = userState.toToken;
 
   if (!fromToken || !toTokenIdentifier) {
     await respondWithMenu(ctx, {
@@ -6351,61 +6263,13 @@ const handleSwapCustomAmountInput = async (ctx: any, userState: any, amount: str
 
   const telegramId = requireTelegramId(ctx, "swap custom amount");
 
-  const normalizedAmount = amount.trim();
+  // The prompt stored the name, the mint and the decimals of the token that it showed.
+  const displayToToken: string = userState.toTokenDisplay;
 
-  console.log(
-    `💱 Custom swap amount received: ${normalizedAmount} ${fromToken} → ${toTokenIdentifier}`,
-  );
-
-  const quoteOverrides: {
-    toMint?: string;
-    toDecimals?: number;
-  } = {};
-
-  if (typeof userState.toMintOverride === "string" && userState.toMintOverride.length > 0) {
-    quoteOverrides.toMint = userState.toMintOverride;
-  }
-
-  if (typeof userState.toDecimalsOverride === "number") {
-    quoteOverrides.toDecimals = userState.toDecimalsOverride;
-  }
-
-  let displayToToken =
-    typeof userState.toTokenDisplay === "string" && userState.toTokenDisplay.length > 0
-      ? userState.toTokenDisplay
-      : toTokenIdentifier.toUpperCase();
-
-  if (!quoteOverrides.toMint || quoteOverrides.toDecimals === undefined) {
-    const cachedTarget = transactionCache.get(toTokenIdentifier);
-    if (isTokenSelectionCacheEntry(cachedTarget)) {
-      displayToToken = cachedTarget.tokenMetadata?.symbol ?? cachedTarget.targetToken;
-      quoteOverrides.toMint = quoteOverrides.toMint ?? cachedTarget.targetTokenAddress;
-      if (quoteOverrides.toDecimals === undefined) {
-        const cachedDecimals = cachedTarget.tokenMetadata?.decimals;
-        if (typeof cachedDecimals === "number" && Number.isFinite(cachedDecimals)) {
-          quoteOverrides.toDecimals = cachedDecimals;
-        }
-      }
-    }
-  }
-
-  if (displayToToken !== toTokenIdentifier.toUpperCase() && !quoteOverrides.toMint) {
-    await respondWithMenu(ctx, {
-      text: "❌ <b>Swap session expired</b>\n\nPlease reselect the token to continue.",
-      parseMode: "HTML",
-      keyboard: createCancelKeyboard("cmd_swap"),
-    });
-    return;
-  }
-
-  console.log(`💱 Normalized swap amount: ${normalizedAmount} ${fromToken} → ${displayToToken}`);
+  console.log(`💱 Custom swap amount received: ${amount} ${fromToken} → ${displayToToken}`);
 
   // Show quote and confirmation
-  const walletCtx = createMessageEditAdapter(
-    ctx,
-    userState.messageId,
-    userState.chatId ?? ctx.chat?.id,
-  );
+  const walletCtx = createMessageEditAdapter(ctx, userState.messageId, userState.chatId);
 
   // An amount the swap refuses keeps the prompt open, so the user can reply again.
   let refusal: PromptInputError | undefined;
@@ -6413,9 +6277,9 @@ const handleSwapCustomAmountInput = async (ctx: any, userState: any, amount: str
     walletCtx,
     fromToken,
     displayToToken,
-    normalizedAmount,
+    amount,
     telegramId,
-    quoteOverrides,
+    { toMint: userState.toMintOverride, toDecimals: userState.toDecimalsOverride },
     {
       onInvalidAmount: (error) => {
         refusal = refuseAmountReply(
@@ -6426,13 +6290,6 @@ const handleSwapCustomAmountInput = async (ctx: any, userState: any, amount: str
     },
   );
   if (refusal) throw refusal;
-};
-
-type SwapTokenMetadata = {
-  symbol: string;
-  address: string;
-  decimals: number;
-  verified: boolean;
 };
 
 export const __test_handleCustomAmountInput = handleCustomAmountInput;
@@ -6569,10 +6426,7 @@ export const startBot = async (
       };
 
       console.log(
-        `🧹 Automated fee sweeper enabled (interval: ${Math.round(
-          // Stryker disable next-line ArithmeticOperator: log text only
-          FEE_SWEEP_INTERVAL_MS / 60_000,
-        )} min)`,
+        `🧹 Automated fee sweeper enabled (interval: ${Math.round(FEE_SWEEP_INTERVAL_MS / 60_000)} min)`,
       );
 
       runtime.setInterval(runSweep, FEE_SWEEP_INTERVAL_MS);
@@ -6684,4 +6538,5 @@ export const autoStartBot = (
     void start();
   }
 };
+// Stryker disable next-line CallExpression: under tests this call starts nothing, and a start outside tests would poll Telegram
 autoStartBot();

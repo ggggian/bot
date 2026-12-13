@@ -12,7 +12,12 @@ import {
 } from "./helpers/bot-harness";
 import { FaucetDatabase, type FaucetRecord } from "../src/utils/faucet-database";
 import { fake } from "./helpers/fakes";
+import { contractCapabilities, contractVersion } from "../src/utils/contract-idl";
+import { restoreContractVersion, withOtherContractVersion } from "./helpers/contract-version";
 import {
+  DEFAULT_TOKEN_MINT,
+  DEFAULT_TOKEN_TICKER,
+  TOKENS_LIST,
   FEE_SWEEP_INTERVAL_MS,
   EXPIRED_GAMES_CHECK_INTERVAL_MS,
   GAME_EXPIRATION_BUFFER_TIME,
@@ -59,6 +64,10 @@ afterEach(async () => {
 
 const logged = (spy: ReturnType<typeof spyOn>, text: string) =>
   spy.mock.calls.some((call: unknown[]) => String(call[0]).includes(text));
+
+/** The first argument of each call, as text. */
+const lines = (spy: ReturnType<typeof spyOn>) =>
+  spy.mock.calls.map((call: unknown[]) => String(call[0]));
 
 const createRuntime = (overrides: Record<string, unknown> = {}) => {
   const intervals: Intervals = [];
@@ -124,15 +133,45 @@ describe("startBot", () => {
     ]);
     expect(env.served[0]!.port).toBe(4555);
     expect(env.served[0]!.fetch).toBe(botModule.handleInternalApiRequest);
-    expect(botModule.__test_getProgramEventListenerState().programEventListenersReady).toBe(true);
+    expect(
+      Object.values(botModule.__test_getProgramEventListenerState()).every((id) => id !== null),
+    ).toBe(true);
     expect([...env.signals.keys()]).toEqual(["SIGINT", "SIGTERM"]);
 
     env.resolveTask();
     await Bun.sleep(0);
     expect(logged(logSpy, "Bot runner task completed")).toBe(true);
+    // The faucet database logs its first open, which another test can cause before this one.
+    const startLogs = lines(logSpy).filter(
+      (line: string) => line !== "Faucet database initialized",
+    );
+    expect(startLogs).toEqual([
+      "Starting bot...",
+      "Registered bot commands in the Telegram command menu",
+      "Reloaded game message mappings from database",
+      "Setting up GameCreated event listener...",
+      "GameCreated event listener set up successfully",
+      "Setting up GameCompleted event listener...",
+      "GameCompleted event listener set up successfully",
+      "Setting up PlayerJoined event listener...",
+      "PlayerJoined event listener set up successfully",
+      "Setting up PlayerRefunded event listener...",
+      "PlayerRefunded event listener set up successfully",
+      "Program event listeners set up successfully",
+      "Finance history backfill worker scheduled",
+      "Buy alert feed synchronized",
+      `🧹 Automated fee sweeper enabled (interval: ${FEE_SWEEP_INTERVAL_MS / 60_000} min)`,
+      "🗑️ Database cleanup scheduled (interval: 24h, threshold: 30 days)",
+      "🤖 Bot internal API listening on port 4555",
+      "Starting bot with concurrent processing...",
+      "🏁 Bot runner task completed",
+    ]);
+    logSpy.mockClear();
 
     env.signals.get("SIGTERM")!();
     await Bun.sleep(5);
+    expect(lines(logSpy).at(0)).toBe("\n🛑 Received SIGTERM, shutting down gracefully...");
+    expect(lines(logSpy).at(-1)).toBe("✅ Bot stopped successfully");
     expect(env.handleStop).toHaveBeenCalledTimes(1);
     expect(env.serverStop).toHaveBeenCalledTimes(1);
     expect(env.exits).toEqual([0]);
@@ -420,6 +459,7 @@ describe("internal API", () => {
     const response = await post("{not json");
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: "Internal server error" });
+    expect(lines(errorSpy)).toEqual(["Error handling /internal/completed:"]);
   });
 });
 
@@ -437,6 +477,7 @@ describe("program setup", () => {
     };
   });
   afterEach(() => {
+    restoreContractVersion();
     botModule.__test_setTokenManager(saved.tokenManager);
     botModule.__test_setSwapManagers(saved.swaps);
     applyOracleBufferTime(saved.oracleBuffer);
@@ -525,6 +566,42 @@ describe("program setup", () => {
     expect(logged(logSpy, "token minimum:")).toBe(true);
   });
 
+  const checkSetupLogs = async (): Promise<void> => {
+    await setup({ oracle: { maxTickets: 40n, oracleBufferTime: 30 } });
+
+    expect(lines(logSpy)).toEqual([
+      `Using Timba contract ABI ${contractVersion}`,
+      "Initialized Timba program: 11111111111111111111111111111112",
+      `Initialized TokenManager with default token: ${DEFAULT_TOKEN_TICKER}`,
+      "Initialized SwapManager",
+      "Initializing approved tokens...",
+      `Added default token: ${DEFAULT_TOKEN_TICKER}`,
+      ...TOKENS_LIST.map((token) => `Added approved token: ${token.ticker}`),
+      expect.stringMatching(/^Initialized token database with \d+ tokens$/),
+      "Oracle found, operator: 11111111111111111111111111111113",
+      "Oracle max tickets set to 40",
+      "Oracle buffer time set to 30 seconds (~30s)",
+      // Contract 0.2.0 reads the minimum from the game token account. Contract 0.3.0 reads it
+      // from the Oracle token policy.
+      ...(contractCapabilities.gameTokenAccount
+        ? [`${contractVersion} token minimum: 2 ${DEFAULT_TOKEN_TICKER}`]
+        : [
+            `✅ Oracle token-policy minimum for ${DEFAULT_TOKEN_MINT}: 3 (revision 4)`,
+            `${contractVersion} token minimum: 3 ${DEFAULT_TOKEN_TICKER}`,
+          ]),
+    ]);
+  };
+
+  test("each step of the setup is logged", checkSetupLogs);
+
+  test("each step of the setup is logged on the other contract version", async () => {
+    const ownVersion = contractVersion;
+    await withOtherContractVersion(async () => {
+      expect(contractVersion).not.toBe(ownVersion);
+      await checkSetupLogs();
+    });
+  });
+
   test("keeps previous oracle limits when the values are unreadable", async () => {
     await setup({ oracle: { maxTickets: "lots", oracleBufferTime: null } });
 
@@ -544,6 +621,9 @@ describe("program setup", () => {
     expect(outcome).toBe("ok");
     expect(logged(logSpy, "Oracle not found")).toBe(true);
     expect(logged(warnSpy, "Could not add approved token USDC")).toBe(true);
+    expect(
+      lines(logSpy).filter((line: string) => line.startsWith("Added approved token")),
+    ).toHaveLength(0);
   });
 
   test("a token list that cannot even add the default token is only logged", async () => {
@@ -565,7 +645,10 @@ describe("program setup", () => {
     });
 
     expect((outcome as Error).message).toBe("bad IDL");
-    expect(logged(errorSpy, "Error initializing Timba program")).toBe(true);
+    expect(lines(errorSpy)).toEqual([
+      "Error initializing Timba program:",
+      "Set OPERATOR_KEYPAIR_PATH or provide operator-keypair.json in the project root directory.",
+    ]);
   });
 });
 
@@ -677,6 +760,28 @@ describe("startBot services", () => {
     await Bun.sleep(5);
     expect(cleanup).toHaveBeenCalledTimes(1);
     expect(env.exits).toEqual([0]);
+  });
+
+  test("shutdown stops the EVM runtime", async () => {
+    const stop = mock(() => {});
+    botModule.__test_setEvmRuntime(
+      fake<NonNullable<ReturnType<typeof botModule.createEvmRuntime>>>({ stop }),
+    );
+    const env = createRuntime();
+
+    try {
+      await botModule.startBot(env.runtime);
+      expect(stop).not.toHaveBeenCalled();
+
+      const sigterm = env.signals.get("SIGTERM");
+      if (!sigterm) throw new Error("expected SIGTERM handler");
+      sigterm();
+      await Bun.sleep(5);
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(env.exits).toEqual([0]);
+    } finally {
+      botModule.__test_setEvmRuntime(undefined);
+    }
   });
 
   test("shutdown still succeeds when the RPC failover listener could not be attached", async () => {
