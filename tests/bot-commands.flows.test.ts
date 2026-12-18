@@ -17,6 +17,8 @@ import {
   messageIdOf,
   messageText,
   overrideApiMethod,
+  press,
+  buttons,
   resetCalls,
   restoreStubs,
   sendText,
@@ -581,4 +583,49 @@ describe("EVM integration hooks", () => {
       rmSync(folder, { recursive: true, force: true });
     }
   });
+});
+
+test("Wrapped launches once from the admin preview with a direct Mini App button", async () => {
+  const admins = process.env["BOT_ADMIN_TELEGRAM_IDS"];
+  try {
+    process.env["BOT_ADMIN_TELEGRAM_IDS"] = String(USER);
+    const choose = async () => {
+      await sendText("/wrappedlaunch", { userId: USER });
+      const picker = lastCall("sendMessage")!.payload.reply_markup.keyboard[0][0].request_chat;
+      expect(picker.bot_is_member).toBe(true);
+      await bot.handleUpdate({
+        update_id: 90123,
+        message: {
+          message_id: 234,
+          date: Math.floor(Date.now() / 1000),
+          from: { id: USER, is_bot: false, first_name: "Tester" },
+          chat: { id: USER, type: "private", first_name: "Tester" },
+          chat_shared: { request_id: picker.request_id, chat_id: -90123 },
+        },
+      });
+    };
+    overrideApiMethod("getChat", () => ({
+      id: -90123,
+      type: "channel",
+      title: "Wrong destination",
+    }));
+    await choose();
+    expect(lastText()).toContain("not a group");
+    resetCalls();
+    await choose();
+    const confirm = lastCall("sendMessage");
+    const action = buttons(confirm)[0]!.data;
+    expect(action).toStartWith("wrapped:post:");
+    await press(action, { userId: USER, messageId: messageIdOf(confirm) });
+    expect(callsTo("sendPhoto")).toHaveLength(2);
+    for (const photo of callsTo("sendPhoto")) {
+      expect(photo.payload.reply_markup.inline_keyboard[0][0].url).toEndWith(
+        "/wrapped?startapp=wrapped_2026",
+      );
+    }
+    expect(lastCall("sendPhoto")?.payload.chat_id).toBe(-90123);
+  } finally {
+    if (admins === undefined) Reflect.deleteProperty(process.env, "BOT_ADMIN_TELEGRAM_IDS");
+    else process.env["BOT_ADMIN_TELEGRAM_IDS"] = admins;
+  }
 });

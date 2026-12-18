@@ -15,6 +15,7 @@ export default {
     bunArgs: ["--isolate", "--timeout", "60000"],
     timeout: 600000,
   },
+  ignorePatterns: ["wrapped"],
   coverageAnalysis: "perTest",
   reporters: ["clear-text", "progress", "json"],
   jsonReporter: { fileName: "reports/mutation/mutation.json" },

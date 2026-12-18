@@ -136,6 +136,7 @@ export class GameDatabase extends BaseDatabase {
           completion_signature TEXT,
           completion_network_fee_lamports TEXT
         )`,
+        `CREATE TABLE IF NOT EXISTS wrapped_announcements (chat_id INTEGER NOT NULL, year INTEGER NOT NULL, PRIMARY KEY(chat_id,year))`,
         `CREATE TABLE IF NOT EXISTS wrapped_tips (
           signature TEXT PRIMARY KEY,
           sender TEXT NOT NULL,
@@ -1589,6 +1590,41 @@ export class GameDatabase extends BaseDatabase {
       [normalizedKey, normalizedId, normalizedDisplay],
       "saving player mapping",
     );
+  }
+
+  public reserveWrappedAnnouncement(group: number): boolean {
+    return (
+      this.run(
+        "INSERT OR IGNORE INTO wrapped_announcements (chat_id, year) VALUES (?, 2026)",
+        [group],
+        "reserving Wrapped group announcement",
+      ).changes === 1
+    );
+  }
+
+  public getWrappedPlayerContext(
+    telegramId: string,
+    startMs: number,
+    endMs: number,
+  ): { wallet: string; tips: { sent: number; received: number } } | null {
+    const wallets = this.all<{ public_key: string }>(
+      "SELECT DISTINCT public_key FROM player_mappings WHERE telegram_id = ? LIMIT 2",
+      [telegramId],
+      "getting Wrapped player wallet",
+    );
+    const [onlyWallet] = wallets;
+    if (!onlyWallet || wallets.length !== 1) return null;
+    const counts = this.get<{ sent: number; received: number }>(
+      `SELECT
+        (SELECT COUNT(*) FROM wrapped_tips WHERE sender = ? AND recorded_at >= ? AND recorded_at < ?) AS sent,
+        (SELECT COUNT(*) FROM wrapped_tips WHERE recipient = ? AND recorded_at >= ? AND recorded_at < ?) AS received`,
+      [telegramId, startMs, endMs, telegramId, startMs, endMs],
+      "getting Wrapped tip counts",
+    );
+    return {
+      wallet: onlyWallet.public_key,
+      tips: { sent: counts?.sent ?? 0, received: counts?.received ?? 0 },
+    };
   }
 
   public recordWrappedTip(signature: string, sender: string, recipient: string): void {

@@ -1,3 +1,4 @@
+import { prepareWrappedCard, resolveWrappedIdentity } from "./bot/wrapped-share";
 import { registerLightningDeposits } from "./handlers/lightning";
 import { resolveChatDefaultPlayers } from "./utils/chat-settings";
 import { resolveAdvancedOptions } from "./utils/game-settings";
@@ -10,7 +11,9 @@ import {
   usernameVerificationFailedMessage,
 } from "./utils/user-mention";
 import "./utils/logging";
-import { Bot, Context, InlineKeyboard } from "grammy";
+import { Bot, Context, InlineKeyboard, InputFile } from "grammy";
+import { fileURLToPath } from "node:url";
+
 import type { AbortSignal } from "abort-controller";
 import type { Filter, NextFunction } from "grammy";
 import type { InlineKeyboardButton, Update, User } from "grammy/types";
@@ -189,7 +192,8 @@ import {
 } from "./handlers/wallet-menu";
 import { createWalletTransactionsModule } from "./handlers/wallet-transactions";
 import { createFinanceHandlers } from "./handlers/finance";
-import { createAdminStatusCommand } from "./handlers/admin-status";
+import { wrappedLaunch } from "./bot/wrapped-launch";
+import { createAdminStatusCommand, resolveBotAdminIds } from "./handlers/admin-status";
 import {
   DEFAULT_MAINNET_ENDPOINT,
   parseRpcEndpointList,
@@ -3590,6 +3594,17 @@ bot.use(caseInsensitiveCommands);
 // Stryker disable next-line OptionalChaining: only Telegram messages are fetched, so a command always has a message
 const commandText = (ctx: Context): string | undefined => ctx.message?.text;
 
+const wrappedAdmin = wrappedLaunch({
+  admins: () => resolveBotAdminIds(),
+  reserve: (group) => gameDb.reserveWrappedAnnouncement(group),
+  photo: () => new InputFile(fileURLToPath(new URL("./bot/wrapped-2026.png", import.meta.url))),
+});
+registerCaseInsensitiveCommand("wrappedlaunch", "Preview Wrapped group post", {
+  showInMenu: false,
+})(wrappedAdmin.preview);
+bot.on("message:chat_shared", wrappedAdmin.selected);
+bot.callbackQuery(/^wrapped:(post|cancel):/, wrappedAdmin.confirm);
+
 const openWallet = async (ctx: Context) => {
   const buyMint = parseBuyAlertStartText(commandText(ctx));
   // Stryker disable next-line OptionalChaining: a message always has a chat
@@ -6304,9 +6319,24 @@ export const __test_handleSwapCustomAmountInput = handleSwapCustomAmountInput;
 export const __test_buildSwapConfirmationKeyboard = buildSwapConfirmationKeyboard;
 export const __test_renderSolConversionSuccess = renderSolConversionSuccess;
 
+/** Resolves a verified Telegram user's Wrapped wallet, confirmed tips and known tokens. */
+export const lookupWrappedIdentity = (telegramId: string, cutoff: number) => {
+  const context = gameDb.getWrappedPlayerContext(telegramId, Date.UTC(2026, 0, 1), cutoff * 1000);
+  if (!context) return null;
+  const tokens: Record<string, [string, number]> = {};
+  for (const token of tokenDb.getAllKnownTokens()) {
+    tokens[token.token_mint] = [token.token_ticker, token.decimals];
+  }
+  return { ...context, tokens };
+};
+
 /** Serves the internal health and game-completion endpoints used by the oracle. */
 export const handleInternalApiRequest = async (request: Request): Promise<Response> => {
   const url = new URL(request.url);
+  if (url.pathname === "/internal/wrapped/identity" && request.method === "POST")
+    return resolveWrappedIdentity(request, bot, lookupWrappedIdentity);
+  if (url.pathname === "/internal/wrapped/share" && request.method === "POST")
+    return prepareWrappedCard(request, bot);
   if (url.pathname === "/health" && request.method === "GET") {
     return new Response(JSON.stringify(BotHealthResponseSchema.parse({ status: "ok" })), {
       status: 200,
