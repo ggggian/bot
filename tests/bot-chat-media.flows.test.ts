@@ -203,6 +203,23 @@ describe("media replies for chat defaults", () => {
     });
   });
 
+  test.each([
+    ["an empty photo list", { photo: [] }],
+    ["a photo without a file ID", { photo: [{}] }],
+  ] as const)("rejects %s and keeps the prompt open", async (_name, media) => {
+    prompt("video_giveaway");
+
+    await sendMedia(media, { replyTo: PROMPT });
+
+    expect(botModule.__test_getChatDatabase().getChatGameSettings(CHAT)).toBeNull();
+    expectSenderOnly("❌ Invalid file ID. Please send a valid Telegram file ID." + RETRY_HINT);
+    expect(callsTo("sendVideo")).toHaveLength(0);
+    expect(getInputSession(`${CHAT}_${PROMPT}`)).toMatchObject({
+      setting: "video_giveaway",
+      replyOnly: true,
+    });
+  });
+
   test("a GIF sets the buy alert media", async () => {
     prompt("video_buy_alerts");
 
