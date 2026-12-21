@@ -223,3 +223,13 @@ export function formatRate(value: number): string {
   const precision = RATE_PRECISION.find(([minimum]) => value >= minimum)?.[1];
   return precision === undefined ? value.toExponential(2) : trimFixed(value.toFixed(precision));
 }
+
+/** Dollars in the /games and /tips lists and in /tipboard: "$21.00", "$1.5k", "$25k". */
+export function formatCompactUsd(value: number): string {
+  if (value >= 1000) {
+    const k = value / 1000;
+    return k >= 10 ? `$${Math.round(k)}k` : `$${k.toFixed(1)}k`;
+  }
+  // Always show 2 decimal places for consistency with leaderboard
+  return `$${value.toFixed(2)}`;
+}

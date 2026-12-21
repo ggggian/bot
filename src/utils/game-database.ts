@@ -98,6 +98,42 @@ export type PendingGameCreationSubmissionClaim =
 export type GameMessageDeliveryReservation =
   { acquired: true } | { acquired: false; reason: "sent" | "in-flight"; messageId?: number };
 
+/** A tip sent with /tip. */
+export interface TipRecord {
+  signature: string;
+  chatId: number;
+  sender: string;
+  senderName: string;
+  recipient: string;
+  recipientName: string;
+  /** In the token's smallest unit. */
+  amount: number;
+  tokenTicker: string;
+  tokenDecimals: number;
+  /** What it was worth when it was sent; null when the token had no price then. */
+  usd: number | null;
+}
+
+/** A tip as one of its two people sees it. */
+export type PlayerTip = Pick<
+  TipRecord,
+  "signature" | "amount" | "tokenTicker" | "tokenDecimals" | "usd"
+> & {
+  direction: "received" | "sent";
+  /** The other person's name when the tip was sent. */
+  otherName: string;
+  sentAt: number;
+};
+
+/** What one person sent, or received, in a chat. */
+export interface TipTotal {
+  telegramId: string;
+  tips: number;
+  /** How many of the tips had no price when they were sent. They add no dollars. */
+  unpriced: number;
+  totalUsd: number;
+}
+
 /**
  * Database service for storing game-related data
  */
@@ -246,6 +282,7 @@ export class GameDatabase extends BaseDatabase {
     this.ensureGameMessagesSchema();
     this.ensureMembershipCacheSchema();
     this.ensurePendingGameCreationSchema();
+    this.ensureTipSchema();
   }
 
   /** Runs a statement that binds no values. SQLite ignores extra values, so none are passed. */
@@ -304,6 +341,39 @@ export class GameDatabase extends BaseDatabase {
     this.run(`INSERT OR IGNORE INTO game_creation_requests
       SELECT creator_telegram_id, chat_id, reply_to_message_id, game_address
       FROM pending_game_creations WHERE reply_to_message_id IS NOT NULL`);
+  }
+
+  private ensureTipSchema(): void {
+    const columns = new Set(
+      this.allWithoutValues<{ name: string }>(
+        "PRAGMA table_info(wrapped_tips)",
+        "reading wrapped_tips schema",
+      ).map(({ name }) => name),
+    );
+    // They are empty in tips from before these columns and in the ones eraseTipDetails went
+    // through: the Wrapped recap counts them, and /tips and /tipboard leave them out.
+    const additions = [
+      ["chat_id", "INTEGER"],
+      ["sender_name", "TEXT"],
+      ["recipient_name", "TEXT"],
+      ["amount", "INTEGER"],
+      ["token_ticker", "TEXT"],
+      ["token_decimals", "INTEGER"],
+      ["usd", "REAL"],
+    ] as const;
+    for (const [column, type] of additions) {
+      if (!columns.has(column)) {
+        this.runWithoutValues(
+          `ALTER TABLE wrapped_tips ADD COLUMN ${column} ${type}`,
+          `adding ${column} column to wrapped_tips`,
+        );
+      }
+    }
+    this.runWithoutValues(
+      `CREATE INDEX IF NOT EXISTS idx_wrapped_tips_chat_recorded_at
+        ON wrapped_tips(chat_id, recorded_at)`,
+      "creating wrapped_tips chat index",
+    );
   }
 
   public hasGameCreationRequest(creator: string, chatId: number, messageId: number): boolean {
@@ -1543,6 +1613,11 @@ export class GameDatabase extends BaseDatabase {
         [newChatId, Date.now(), oldChatId],
         "migrating pending game creations",
       );
+      this.run(
+        "UPDATE wrapped_tips SET chat_id = ? WHERE chat_id = ?",
+        [newChatId, oldChatId],
+        "migrating tips",
+      );
     });
     migrate();
   }
@@ -1627,13 +1702,82 @@ export class GameDatabase extends BaseDatabase {
     };
   }
 
-  public recordWrappedTip(signature: string, sender: string, recipient: string): void {
-    const normalizedSignature = signature.trim();
+  /** Saves a confirmed tip for /tips, /tipboard and the Wrapped recap. */
+  public recordTip(tip: TipRecord): void {
+    const normalizedSignature = tip.signature.trim();
     if (!normalizedSignature) return;
     this.run(
-      "INSERT INTO wrapped_tips(signature,sender,recipient,recorded_at) VALUES (?,?,?,?) ON CONFLICT(signature) DO NOTHING",
-      [normalizedSignature, sender, recipient, Date.now()],
+      `INSERT INTO wrapped_tips
+        (signature, sender, recipient, recorded_at, chat_id, sender_name, recipient_name,
+          amount, token_ticker, token_decimals, usd)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(signature) DO NOTHING`,
+      [
+        normalizedSignature,
+        tip.sender,
+        tip.recipient,
+        Date.now(),
+        tip.chatId,
+        tip.senderName,
+        tip.recipientName,
+        tip.amount,
+        tip.tokenTicker,
+        tip.tokenDecimals,
+        tip.usd,
+      ],
       "saving confirmed tip",
+    );
+  }
+
+  /**
+   * Erases where, what and how much the tips from before `before` were, and the names of their
+   * people. The rows stay, because the Wrapped recap counts the tips of a whole year.
+   */
+  public eraseTipDetails(before: number): void {
+    this.run(
+      `UPDATE wrapped_tips SET chat_id = NULL, sender_name = NULL, recipient_name = NULL,
+          amount = NULL, token_ticker = NULL, token_decimals = NULL, usd = NULL
+        WHERE chat_id IS NOT NULL AND recorded_at < ?`,
+      [before],
+      "erasing old tip details",
+    );
+  }
+
+  /** The tips a player sent or received from `since` on, newest first. */
+  public getPlayerTips(
+    telegramId: string,
+    since: number,
+    /** Only the tips made in this chat; null for every chat. */
+    chatId: number | null,
+  ): PlayerTip[] {
+    // One half per index. Nobody can tip themselves, so no tip is in both.
+    const half = (direction: PlayerTip["direction"], player: string, other: string) =>
+      `SELECT '${direction}' AS direction, ${other}_name AS otherName, signature, amount,
+          token_ticker AS tokenTicker, token_decimals AS tokenDecimals, usd, recorded_at AS sentAt
+        FROM wrapped_tips
+        WHERE ${player} = ?1 AND recorded_at >= ?2 AND chat_id = COALESCE(?3, chat_id)`;
+    return this.all<PlayerTip>(
+      `${half("sent", "sender", "recipient")}
+        UNION ALL
+        ${half("received", "recipient", "sender")}
+        ORDER BY sentAt DESC`,
+      [telegramId, since, chatId],
+      "getting player tips",
+    );
+  }
+
+  /** Who sent, or who received, tips in a chat from `since` on, the most dollars first. */
+  public getTipTotals(chatId: number, since: number, side: "sender" | "recipient"): TipTotal[] {
+    // TOTAL() gives 0 for someone whose tips all lack a price; SUM() gives NULL. A $10 tip
+    // is stored as 9.99999983, so people are compared to the cent; on a tie, whoever has
+    // more tips comes first, and then whoever had one first.
+    return this.all<TipTotal>(
+      `SELECT ${side} AS telegramId, COUNT(*) AS tips, COUNT(*) - COUNT(usd) AS unpriced,
+          TOTAL(usd) AS totalUsd
+        FROM wrapped_tips WHERE chat_id = ? AND recorded_at >= ?
+        GROUP BY ${side}
+        ORDER BY ROUND(totalUsd, 2) DESC, tips DESC, MIN(recorded_at)`,
+      [chatId, since],
+      "getting tip totals",
     );
   }
 

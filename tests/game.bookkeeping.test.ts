@@ -4,9 +4,9 @@ import {
   GameManager,
   __test_categorizeGame as categorizeGame,
   __test_coerceLamportValue as coerceLamportValue,
-  __test_formatCompactDate as formatCompactDate,
   __test_isDefinitiveGameCreationFailure as isDefinitiveGameCreationFailure,
 } from "../src/utils/game";
+import { formatCompactDate } from "../src/utils/format-time";
 import { fake, makeTestGameManager } from "./helpers/fakes";
 
 beforeEach(() => {

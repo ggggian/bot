@@ -1,6 +1,19 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { GameDatabase } from "../src/utils/game-database";
+import { GameDatabase, type TipRecord } from "../src/utils/game-database";
+
+const tip = (signature: string, sender: string, recipient: string): TipRecord => ({
+  signature,
+  chatId: -100,
+  sender,
+  senderName: "@sender",
+  recipient,
+  recipientName: "@recipient",
+  amount: 1,
+  tokenTicker: "TKA",
+  tokenDecimals: 0,
+  usd: null,
+});
 
 beforeEach(() => {
   GameDatabase.resetForTesting();
@@ -18,10 +31,10 @@ test("Wrapped counts one confirmed tip per signature in milliseconds and preserv
   const recordedAt = 1_700_000_000_123;
   const nowSpy = spyOn(Date, "now").mockReturnValue(recordedAt);
   try {
-    db.recordWrappedTip(" tip-a ", "111", "222");
-    db.recordWrappedTip("tip-a", "333", "444");
-    db.recordWrappedTip(" ", "111", "222");
-    db.recordWrappedTip("tip-b", "222", "111");
+    db.recordTip(tip(" tip-a ", "111", "222"));
+    db.recordTip(tip("tip-a", "333", "444"));
+    db.recordTip(tip(" ", "111", "222"));
+    db.recordTip(tip("tip-b", "222", "111"));
   } finally {
     nowSpy.mockRestore();
   }

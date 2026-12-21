@@ -108,7 +108,18 @@ describe("Bot Main Entry Point Tests", () => {
 
     test("lists only primary command names in a stable order", () => {
       const names = botModule.__test_getRegisteredBotCommands().map(({ command }) => command);
-      for (const alias of ["start", "cf", "ga", "rain", "wh", "lb", "gb", "default", "config"]) {
+      for (const alias of [
+        "start",
+        "cf",
+        "ga",
+        "rain",
+        "wh",
+        "lb",
+        "gb",
+        "tb",
+        "default",
+        "config",
+      ]) {
         expect(names).not.toContain(alias);
       }
       expect(names).toEqual([
@@ -117,6 +128,7 @@ describe("Bot Main Entry Point Tests", () => {
         "deposit",
         "withdraw",
         "tip",
+        "tips",
         "coinflip",
         "giveaway",
         "faucet",
@@ -125,6 +137,7 @@ describe("Bot Main Entry Point Tests", () => {
         "games",
         "leaderboard",
         "globalboard",
+        "tipboard",
         "settings",
         "help",
       ]);
@@ -139,7 +152,9 @@ describe("Bot Main Entry Point Tests", () => {
         .map(({ command }) => command);
       expect(privateNames).toContain("deposit");
       expect(privateNames).not.toContain("leaderboard");
+      expect(privateNames).not.toContain("tipboard");
       expect(groupNames).toContain("leaderboard");
+      expect(groupNames).toContain("tipboard");
       expect(groupNames).not.toContain("deposit");
     });
   });

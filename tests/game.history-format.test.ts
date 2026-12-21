@@ -1,11 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import type { Context } from "grammy";
-import {
-  __test_formatCompactDate as formatCompactDate,
-  GameManager,
-  type GameHistoryEntry,
-  type GameHistoryResult,
-} from "../src/utils/game";
+import { GameManager, type GameHistoryEntry, type GameHistoryResult } from "../src/utils/game";
+import { formatCompactDate } from "../src/utils/format-time";
 import { fake, makeTestGameManager } from "./helpers/fakes";
 
 const CTX = fake<Context>({});

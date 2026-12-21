@@ -1,6 +1,8 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { telegramRefusal } from "./helpers/telegram-errors";
+import type { TipRecord } from "../src/utils/game-database";
+import * as priceService from "../src/utils/price-service";
 
 const originalEnv = {
   NODE_ENV: process.env.NODE_ENV,
@@ -563,7 +565,7 @@ test("handleTipCommand notifies the recipient after showing confirmed success", 
   }
 });
 
-test("handleTipCommand records confirmed SPL token tips for Wrapped", async () => {
+test("handleTipCommand records confirmed SPL token tips", async () => {
   const tokenManager = botModule.__test_getTokenManager();
   tokenManager.parseAmount = async () => ({
     success: true,
@@ -637,7 +639,7 @@ test("handleTipCommand records confirmed SPL token tips for Wrapped", async () =
   }
 });
 
-test("handleTipCommand logs a warning and still confirms delivery when Wrapped storage fails", async () => {
+test("handleTipCommand logs a warning and still confirms delivery when the tip cannot be stored", async () => {
   const tokenManager = botModule.__test_getTokenManager();
   tokenManager.parseAmount = async () => ({
     success: true,
@@ -663,14 +665,15 @@ test("handleTipCommand logs a warning and still confirms delivery when Wrapped s
   };
 
   const db = botModule.__test_getGameDatabase();
-  const originalRecord = db.recordWrappedTip;
+  const originalRecord = db.recordTip;
   const storageError = new Error("Simulated storage failure");
-  const recorded: string[][] = [];
+  const recorded: TipRecord[] = [];
   const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+  const priceSpy = spyOn(priceService, "getUsdPrice").mockResolvedValue(null);
   const events: string[] = [];
   try {
-    db.recordWrappedTip = (...args) => {
-      recorded.push(args);
+    db.recordTip = (tip) => {
+      recorded.push(tip);
       throw storageError;
     };
     botModule.__test_setGameManager({ primeUsernameCache: () => {} } as any);
@@ -711,16 +714,27 @@ test("handleTipCommand logs a warning and still confirms delivery when Wrapped s
 
     await botModule.__test_handleTipCommand(ctx);
 
-    expect(recorded).toEqual([["confirmed-tip-signature", "444", "555"]]);
-    expect(warnSpy).toHaveBeenCalledWith(
-      "Could not record confirmed tip for Wrapped:",
-      storageError,
-    );
+    expect(recorded).toEqual([
+      {
+        signature: "confirmed-tip-signature",
+        chatId: 88,
+        sender: "444",
+        senderName: "Sender",
+        recipient: "555",
+        recipientName: "Recipient",
+        amount: 100,
+        tokenTicker: "SOL",
+        tokenDecimals: 9,
+        usd: null,
+      },
+    ]);
+    expect(warnSpy).toHaveBeenCalledWith("Could not record confirmed tip:", storageError);
     expect(events).toEqual(["transfer", "edit", "dm"]);
     expect(edits[0]).toContain("sent");
   } finally {
     warnSpy.mockRestore();
-    db.recordWrappedTip = originalRecord;
+    priceSpy.mockRestore();
+    db.recordTip = originalRecord;
     botModule.wallet.getKeyPair = original.getKeyPair;
     botModule.wallet.getTokenBalance = original.getTokenBalance;
     botModule.wallet.getBalance = original.getBalance;

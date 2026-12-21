@@ -1,3 +1,4 @@
+import { inBatches } from "./concurrency";
 import { escapeHtml } from "./format-amount";
 import {
   sanitizeTelegramDisplayName,
@@ -23,6 +24,9 @@ type BuildLeaderboardMessageArgs = {
   /** Optional: all players for highlights calculation (defaults to players if not provided) */
   allPlayers?: LeaderboardPlayerDisplay[];
 };
+
+/** How many people each list of /leaderboard, /globalboard and /tipboard shows. */
+export const LEADERBOARD_PLAYER_LIMIT = 5;
 
 const MEDALS = ["🥇", "🥈", "🥉"] as const;
 
@@ -75,6 +79,24 @@ export const buildLeaderboardMessage = ({
   return [heading, rows, highlights].filter(Boolean).join("\n\n");
 };
 
+/**
+ * The first `count` entries of `ranked` that `filterIncluded` keeps (for example the chat
+ * members). It gets at most `batchSize` entries at a time, and no more once `count` are found.
+ */
+export const firstIncluded = async <T>(
+  ranked: readonly T[],
+  count: number,
+  batchSize: number,
+  filterIncluded: (entries: T[]) => Promise<T[]>,
+): Promise<T[]> => {
+  const found: T[] = [];
+  for (const batch of inBatches(ranked, batchSize)) {
+    if (found.length >= count) break;
+    found.push(...(await filterIncluded(batch)));
+  }
+  return found.slice(0, count);
+};
+
 /** The stats that a highlight compares. buildLeaderboardHighlights names one player for each. */
 const HIGHLIGHT_KEYS = ["winRate", "totalGames"] as const;
 
@@ -96,23 +118,14 @@ export const selectNamedLeaderboardPlayers = async <T extends LeaderboardPlayerS
 ): Promise<T[]> => {
   const included = new Map<T, boolean>();
 
-  // The first `count` included players of `order`, read `batchSize` players at a time.
-  const firstIncluded = async (order: readonly T[], count: number): Promise<T[]> => {
-    const found: T[] = [];
-    const batches = Array.from({ length: Math.ceil(order.length / batchSize) }, (_, index) =>
-      order.slice(index * batchSize, (index + 1) * batchSize),
-    );
-    for (const batch of batches) {
-      if (found.length >= count) break;
-      const unknown = batch.filter((player) => !included.has(player));
-      const kept = new Set(await filterIncluded(unknown));
-      for (const player of unknown) included.set(player, kept.has(player));
-      found.push(...batch.filter((player) => included.get(player)));
-    }
-    return found.slice(0, count);
+  const filterOnce = async (batch: T[]): Promise<T[]> => {
+    const unknown = batch.filter((player) => !included.has(player));
+    const kept = new Set(await filterIncluded(unknown));
+    for (const player of unknown) included.set(player, kept.has(player));
+    return batch.filter((player) => included.get(player));
   };
 
-  const shown = await firstIncluded(ranked, limit);
+  const shown = await firstIncluded(ranked, limit, batchSize, filterOnce);
   const champion = shown[0];
   if (!champion) return [];
 
@@ -124,7 +137,7 @@ export const selectNamedLeaderboardPlayers = async <T extends LeaderboardPlayerS
     const better = ranked
       .filter((player) => player[key] > champion[key])
       .sort((a, b) => b[key] - a[key]);
-    for (const winner of await firstIncluded(better, 1)) named.add(winner);
+    for (const winner of await firstIncluded(better, 1, batchSize, filterOnce)) named.add(winner);
   }
 
   return ranked.filter((player) => named.has(player));
@@ -135,10 +148,14 @@ const formatDisplayName = (value: string): string => {
   return `<b>${escapeHtml(safeValue)}</b>`;
 };
 
-const formatLeaderboardRow = (player: LeaderboardPlayerDisplay, position: number): string => {
-  const rank = `${position + 1}.`;
+/** "1. 🥇 @ana", with a medal for the first three. */
+export const formatRankedName = (displayName: string, position: number): string => {
   const medal = MEDALS[position];
-  const displayName = formatDisplayName(player.displayName);
+  const medalPart = medal ? `${medal} ` : "";
+  return `${position + 1}. ${medalPart}${formatDisplayName(displayName)}`;
+};
+
+const formatLeaderboardRow = (player: LeaderboardPlayerDisplay, position: number): string => {
   const netUsdFormatted = formatNetUsd(player.netWonUsd);
 
   const detailSegments = [
@@ -150,10 +167,7 @@ const formatLeaderboardRow = (player: LeaderboardPlayerDisplay, position: number
 
   const detailLine = detailSegments.join(" • ");
 
-  const medalPart = medal ? `${medal} ` : "";
-  const headerLine = `${rank} ${medalPart}${displayName}`;
-
-  return `${headerLine}\n${detailLine}`;
+  return `${formatRankedName(player.displayName, position)}\n${detailLine}`;
 };
 
 const buildLeaderboardHighlights = (
