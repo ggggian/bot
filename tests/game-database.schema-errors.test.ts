@@ -163,6 +163,13 @@ describe("GameDatabase schema step errors", () => {
       "pending_game_creations ADD COLUMN resolved_at",
       { table: "pending_game_creations", column: "resolved_at" },
     ],
+    ["reading wrapped_tips schema", "PRAGMA table_info(wrapped_tips)", null],
+    [
+      "adding usd column to wrapped_tips",
+      "wrapped_tips ADD COLUMN usd",
+      { table: "wrapped_tips", column: "usd" },
+    ],
+    ["creating wrapped_tips chat index", "idx_wrapped_tips_chat_recorded_at", null],
   ];
 
   test.each(cases)("names the failed schema step %p", (label, failingSql, missing) => {
@@ -180,7 +187,7 @@ describe("GameDatabase schema step errors", () => {
     try {
       open();
     } catch {
-      // A failed pending creation step stops the start. The log still names the step.
+      // A failed pending creation or tip step stops the start. The log still names the step.
     }
 
     expect(errorSpy.mock.calls.map((call: unknown[]) => call[0])).toContain(

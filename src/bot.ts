@@ -2,7 +2,7 @@ import { prepareWrappedCard, resolveWrappedIdentity } from "./bot/wrapped-share"
 import { registerLightningDeposits } from "./handlers/lightning";
 import { resolveChatDefaultPlayers } from "./utils/chat-settings";
 import { resolveAdvancedOptions } from "./utils/game-settings";
-import { inBatches, mapWithConcurrency } from "./utils/concurrency";
+import { inBatches } from "./utils/concurrency";
 import { registerEvmBot } from "./evm/bot";
 import { CHALLENGE_JOIN_LABEL } from "./utils/game-challenge";
 import {
@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import type { AbortSignal } from "abort-controller";
 import type { Filter, NextFunction } from "grammy";
-import type { InlineKeyboardButton, Update, User } from "grammy/types";
+import type { InlineKeyboardButton, Update } from "grammy/types";
 import { run, sequentialize, type RunnerHandle, type RunOptions } from "@grammyjs/runner";
 import {
   BotHealthResponseSchema,
@@ -114,10 +114,12 @@ import {
   buildLeaderboardMessage,
   buildEmptyGlobalLeaderboardMessage,
   buildGlobalLeaderboardMessage,
+  LEADERBOARD_PLAYER_LIMIT,
   selectNamedLeaderboardPlayers,
   type LeaderboardPlayerDisplay,
   type LeaderboardPlayerStats,
 } from "./utils/leaderboard-ui";
+import { createGroupMemberFilter, MEMBERSHIP_CHECK_CONCURRENCY } from "./utils/group-members";
 import { formatAmount, escapeHtml, formatRate, formatUsdValue } from "./utils/format-amount";
 import {
   buildPlayerProfileLink,
@@ -136,6 +138,8 @@ import {
   deliverConfirmedWalletTransaction,
 } from "./bot/flows/confirmed-wallet-transaction";
 import { onBalance, type BalanceDeps } from "./handlers/wallet";
+import { createHistoryList } from "./handlers/history-list";
+import { createTipsModule } from "./handlers/tips";
 import { inferMaxPlayers } from "./utils/arg-parsing";
 import type {
   PlayerData,
@@ -3522,6 +3526,7 @@ const BOT_MENU_ORDER = [
   "deposit",
   "withdraw",
   "tip",
+  "tips",
   "coinflip",
   "giveaway",
   "faucet",
@@ -3530,11 +3535,12 @@ const BOT_MENU_ORDER = [
   "games",
   "leaderboard",
   "globalboard",
+  "tipboard",
   "settings",
   "help",
 ];
 const PRIVATE_ONLY_MENU_COMMANDS = new Set(["deposit"]);
-const GROUP_ONLY_MENU_COMMANDS = new Set(["leaderboard"]);
+const GROUP_ONLY_MENU_COMMANDS = new Set(["leaderboard", "tipboard"]);
 
 const getBotMenuCommands = (scope?: "private" | "group") =>
   caseInsensitiveCommands
@@ -3930,7 +3936,7 @@ const handleTipCommand = async (ctx: Context): Promise<void> => {
 
   const parsedAmount = parsed.data;
 
-  let usdSuffix = "";
+  let usd: number | null = null;
   try {
     const priceLookup = await getUsdPrice({
       tokenMint: parsedAmount.isSol ? WSOL_MINT : parsedAmount.tokenMint,
@@ -3941,12 +3947,13 @@ const handleTipCommand = async (ctx: Context): Promise<void> => {
     const usdValue =
       (parsedAmount.amount / 10 ** parsedAmount.decimals) * (priceLookup?.price ?? 0);
     if (Number.isFinite(usdValue) && usdValue > 0) {
-      usdSuffix = ` ($${formatUsdValue(usdValue)})`;
+      usd = usdValue;
     }
   } catch (priceError) {
     console.warn("Failed to fetch token price for tip:", priceError);
   }
 
+  const usdSuffix = usd === null ? "" : ` ($${formatUsdValue(usd)})`;
   const tipDescription = `Tip of ${parsedAmount.formattedAmount}${usdSuffix} to ${sanitizeTelegramDisplayName(recipientName)}`;
 
   try {
@@ -3968,11 +3975,22 @@ const handleTipCommand = async (ctx: Context): Promise<void> => {
               undefined,
               { expectedDecimals: parsedAmount.decimals },
             );
-        // A failed analytics write must never make a confirmed transfer look failed.
+        // A failed write must never make a confirmed transfer look failed.
         try {
-          gameDb.recordWrappedTip(signature, String(telegramId), String(recipientTelegramId));
+          gameDb.recordTip({
+            signature,
+            chatId: ctx.chat!.id,
+            sender: String(telegramId),
+            senderName: getTelegramUserDisplayName(ctx.from),
+            recipient: String(recipientTelegramId),
+            recipientName,
+            amount: parsedAmount.amount,
+            tokenTicker: parsedAmount.tokenTicker,
+            tokenDecimals: parsedAmount.decimals,
+            usd,
+          });
         } catch (error) {
-          console.warn("Could not record confirmed tip for Wrapped:", error);
+          console.warn("Could not record confirmed tip:", error);
         }
         return signature;
       },
@@ -4063,6 +4081,8 @@ registerCaseInsensitiveCommand(
     "/deposit: Add funds (private chat)",
     "/withdraw &lt;address&gt; &lt;amount&gt; [token]: Send to another wallet (or /wh)",
     "/tip @user &lt;amount&gt; [token]: Tip someone, or reply to their message",
+    "/tips: Your recent tips",
+    "/tipboard: Top tippers in this group (or /tb)",
     "",
     "<b>⚙️ Chat</b>",
     "/settings: Default token, players, privacy, media, timeout and buy alerts for group admins (or /config)",
@@ -4156,135 +4176,26 @@ const handlePublicCommand = async (ctx: Context) => {
 registerCaseInsensitiveCommand("public", "Browse open public games")(handlePublicCommand);
 export const __test_handlePublicCommand = handlePublicCommand;
 
-registerCaseInsensitiveCommand(
-  "games",
-  "Your recent games",
-)(async (ctx: Context) => {
-  const telegramId = await getRequiredTelegramIdForContext(ctx);
-  if (telegramId == null) {
-    return;
-  }
-
-  try {
-    const result = await gameManager.getUserGamesHistory(ctx, telegramId);
-    const username = gamesListName(ctx.from);
-
+const gamesList = createHistoryList<GamesTab>({
+  name: "games",
+  tabs: ["won", "lost", "cancelled", "all"],
+  handleCommandError,
+  loadPage: async (ctx, owner, tab, page) => {
+    const result = await gameManager.getUserGamesHistory(ctx, BigInt(owner.id));
     const totalGames =
       result.won.games.length + result.lost.games.length + result.cancelled.games.length;
-
-    if (totalGames === 0) {
-      await ctx.reply("You don't have any recent games.");
-      return;
-    }
-
-    // Default to "all" tab, page 0
-    const tab: GamesTab = "all";
-    const page = 0;
-    const telegramIdStr = telegramId.toString();
-
-    const messageText = gameManager.formatGamesMessage(username, result, tab, page);
-    const keyboard = gameManager.buildGamesKeyboard(telegramIdStr, result, tab, page);
-
-    await ctx.reply(messageText, {
-      parse_mode: "HTML",
-      reply_markup: { inline_keyboard: keyboard },
-      link_preview_options: { is_disabled: true },
-    });
-  } catch (error) {
-    await handleCommandError(ctx, error, "games");
-  }
+    return {
+      text: gameManager.formatGamesMessage(owner.name, result, tab, page),
+      keyboard: gameManager.buildGamesKeyboard(owner.id, result, tab, page),
+      emptyReply: totalGames === 0 ? "You don't have any recent games." : null,
+    };
+  },
 });
-
-const GAMES_TAB_CALLBACK_PATTERN = /^games_tab:(won|lost|cancelled|all):(\d+):(\d+)$/;
-
-/** The name above a games list: the @username, or else the first name. */
-const gamesListName = (from: User | undefined): string => {
-  // Stryker disable next-line OptionalChaining: only a known user gets here
-  if (from?.username) {
-    return `@${from.username}`;
-  }
-  // Stryker disable next-line OptionalChaining: only a known user gets here
-  return sanitizeTelegramDisplayName(from?.first_name);
-};
-
-/**
- * Shows one tab and page of a games list to its owner. Anyone else gets a refusal.
- * Returns whether the list was shown.
- */
-const editGamesList = async (
-  ctx: Context,
-  ownerId: string,
-  tab: GamesTab,
-  page: number,
-): Promise<boolean> => {
-  // Stryker disable next-line OptionalChaining: a callback query always has a sender
-  if (ctx.from?.id.toString() !== ownerId) {
-    await safeAnswerCallbackQuery(ctx, "This isn't your games list.");
-    return false;
-  }
-
-  const result = await gameManager.getUserGamesHistory(ctx, BigInt(ownerId));
-  const messageText = gameManager.formatGamesMessage(gamesListName(ctx.from), result, tab, page);
-  const keyboard = gameManager.buildGamesKeyboard(ownerId, result, tab, page);
-
-  try {
-    await ctx.editMessageText(messageText, {
-      parse_mode: "HTML",
-      reply_markup: { inline_keyboard: keyboard },
-      link_preview_options: { is_disabled: true },
-    });
-  } catch (editError) {
-    // The tab that is already shown leaves the message unchanged.
-    if (!isMessageNotModified(editError)) {
-      throw editError;
-    }
-  }
-  return true;
-};
-
-const handleGamesTabCallback = async (ctx: Context) => {
-  // Stryker disable next-line OptionalChaining: a callback query that is routed here always has data
-  const match = ctx.callbackQuery?.data?.match(GAMES_TAB_CALLBACK_PATTERN);
-  if (!match || !match[1] || !match[2] || !match[3]) {
-    await safeAnswerCallbackQuery(ctx, "Invalid request.");
-    return;
-  }
-
-  const tab = match[1] as GamesTab;
-  const page = parseInt(match[2], 10);
-  if (await editGamesList(ctx, match[3], tab, page)) {
-    await safeAnswerCallbackQuery(ctx);
-  }
-};
-
-// Tab/pagination callback for /games command
-bot.callbackQuery(GAMES_TAB_CALLBACK_PATTERN, async (ctx: Context) => {
-  try {
-    await answerCallbackWithGrace(ctx, () => handleGamesTabCallback(ctx));
-  } catch (error) {
-    await handleCallbackErrorSafe(ctx, error, "games tab");
-  }
-});
-
-// Refresh callback for /games command
-bot.callbackQuery(/^games_refresh:(\d+)$/, async (ctx: Context) => {
-  try {
-    await answerCallbackWithGrace(ctx, () => handleGamesRefreshCallback(ctx));
-  } catch (error) {
-    await handleCallbackErrorSafe(ctx, error, "games refresh");
-  }
-});
-
-const handleGamesRefreshCallback = async (ctx: Context): Promise<void> => {
-  // Only routed for data matching /^games_refresh:(\d+)$/.
-  const ownerId = ctx.callbackQuery!.data!.slice("games_refresh:".length);
-  if (await editGamesList(ctx, ownerId, "all", 0)) {
-    await safeAnswerCallbackQuery(ctx, "Refreshed!");
-  }
-};
+registerCaseInsensitiveCommand("games", "Your recent games")(gamesList.handleCommand);
+gamesList.registerCallbacks(bot);
 
 export const __test_handleActiveCommand = handleActiveCommand;
-export const __test_handleGamesTabCallback = handleGamesTabCallback;
+export const __test_handleGamesTabCallback = gamesList.handleTab;
 
 bot.callbackQuery(ACTIVE_LIST_HEADER_CALLBACK_DATA, async (ctx: Context) => {
   await safeAnswerCallbackQuery(ctx, "Select a join button below to enter a game.");
@@ -4398,8 +4309,6 @@ const handlePublicPageCallback = async (ctx: Context) => {
 
 bot.callbackQuery(PUBLIC_PAGE_CALLBACK_PATTERN, handlePublicPageCallback);
 export const __test_handlePublicPageCallback = handlePublicPageCallback;
-
-const LEADERBOARD_PLAYER_LIMIT = 5;
 
 const resolveLeaderboardDisplayName = async (ctx: Context, telegramId: string): Promise<string> => {
   try {
@@ -4524,77 +4433,15 @@ registerCaseInsensitiveCommand(
     const rankedPlayers = await rankLeaderboardPlayers(allStats);
 
     // Only group members appear (with caching)
-    const MEMBERSHIP_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
-    const LEADERBOARD_MEMBERSHIP_CONCURRENCY = 8;
-
-    // Check cache first for all players
-    const cachedMemberships = gameDb.getCachedMemberships(
-      chatId,
-      rankedPlayers.map((p) => p.telegramId),
-      MEMBERSHIP_CACHE_TTL_MS,
-    );
-    let apiChecks = 0;
-
-    const keepMembers = async (players: LeaderboardPlayerStats[]) => {
-      const playersNeedingCheck = players.filter((p) => !cachedMemberships.has(p.telegramId));
-      apiChecks += playersNeedingCheck.length;
-
-      // Check membership via API for uncached players. Bounded concurrency keeps a
-      // large leaderboard from bursting into Telegram rate limits (which auto-retry
-      // would turn into a reply delayed by up to a minute).
-      const membershipChecks = await mapWithConcurrency(
-        playersNeedingCheck,
-        LEADERBOARD_MEMBERSHIP_CONCURRENCY,
-        async (player) => {
-          try {
-            const member = await ctx.api.getChatMember(chatId, Number(player.telegramId));
-            // member, administrator, creator are valid members; left, kicked, restricted (without is_member) are not
-            const isMember =
-              ["member", "administrator", "creator"].includes(member.status) ||
-              (member.status === "restricted" && member.is_member);
-
-            return { player, isMember, cacheable: true };
-          } catch (error) {
-            // If we can't check membership (e.g., user never interacted with bot), exclude them
-            console.warn(`Could not check membership for ${player.telegramId}:`, error);
-            // Only cache definitive answers; rate limits and server errors are transient.
-            const errorCode = (error as { error_code?: unknown } | null)?.error_code;
-            return { player, isMember: false, cacheable: errorCode === 400 };
-          }
-        },
-      );
-
-      const freshMemberships = new Map<string, boolean>();
-      for (const { player, isMember } of membershipChecks) {
-        freshMemberships.set(player.telegramId, isMember);
-      }
-      const cacheableChecks = membershipChecks.filter((check) => check.cacheable);
-      if (cacheableChecks.length > 0) {
-        gameDb.saveMembershipCacheBatch(
-          chatId,
-          cacheableChecks.map(({ player, isMember }) => ({
-            telegramId: player.telegramId,
-            isMember,
-          })),
-        );
-      }
-
-      // Combine cached results with fresh API results
-      return players.filter(
-        (player) =>
-          cachedMemberships.get(player.telegramId) ??
-          freshMemberships.get(player.telegramId) ??
-          false,
-      );
-    };
+    const membership = createGroupMemberFilter(ctx.api, gameDb, chatId, rankedPlayers);
 
     // Checks membership only for the players who can appear in the message, so a large
     // chat costs a few membership checks and name lookups, not one of each per player.
     const namedMembers = await selectNamedLeaderboardPlayers(
       rankedPlayers,
       LEADERBOARD_PLAYER_LIMIT,
-      LEADERBOARD_MEMBERSHIP_CONCURRENCY,
-      keepMembers,
+      MEMBERSHIP_CHECK_CONCURRENCY,
+      membership.keepMembers,
     );
 
     if (namedMembers.length === 0) {
@@ -4621,7 +4468,7 @@ registerCaseInsensitiveCommand(
     });
 
     console.log(
-      `✅ Leaderboard generated for chat ${chatId} with ${displayedPlayers.length} players (${allPlayers.length} named, ${cachedMemberships.size} cached memberships, ${apiChecks} API checks, ${rankedPlayers.length} candidates)`,
+      `✅ Leaderboard generated for chat ${chatId} with ${displayedPlayers.length} players (${allPlayers.length} named, ${membership.cachedCount} cached memberships, ${membership.apiChecks()} API checks, ${rankedPlayers.length} candidates)`,
     );
   } catch (error) {
     console.error("Error generating leaderboard:", error);
@@ -4680,6 +4527,20 @@ registerCaseInsensitiveCommand(
   }
   return undefined;
 });
+
+const tipsModule = createTipsModule({
+  get gameDb() {
+    return gameDb;
+  },
+  getDisplayName: resolveLeaderboardDisplayName,
+  handleCommandError,
+});
+registerCaseInsensitiveCommand("tips", "Your recent tips")(tipsModule.list.handleCommand);
+tipsModule.list.registerCallbacks(bot);
+registerCaseInsensitiveCommand(
+  ["tipboard", "tb"],
+  "Top tippers in this group",
+)(tipsModule.handleTipboard);
 
 // ================================
 // SECURE COMMANDS
@@ -6525,6 +6386,13 @@ export const startBot = async (
     const CLEANUP_DAYS_OLD = 30;
 
     const scheduleDatabaseCleanup = () => {
+      const eraseOldTipDetails = () => {
+        try {
+          tipsModule.eraseOldDetails();
+        } catch (error) {
+          console.error("❌ Tip details cleanup failed:", error);
+        }
+      };
       const runCleanup = () => {
         try {
           const result = gameDb.cleanupOldGames(CLEANUP_DAYS_OLD);
@@ -6536,7 +6404,11 @@ export const startBot = async (
         } catch (error) {
           console.error("❌ Database cleanup failed:", error);
         }
+        eraseOldTipDetails();
       };
+
+      // The interval starts over at each restart, so a bot that restarts daily never reaches it.
+      eraseOldTipDetails();
 
       console.log(
         `🗑️ Database cleanup scheduled (interval: 24h, threshold: ${CLEANUP_DAYS_OLD} days)`,

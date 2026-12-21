@@ -219,6 +219,8 @@ const NON_GAME_CALLBACK_PREFIXES = [
   "chat_defaults_",
   "games_tab:",
   "games_refresh:",
+  "tips_tab:",
+  "tips_refresh:",
   "buy_alert_",
   // EVM network, token, chain choice, wallet, withdrawal and game buttons (src/evm/bot.ts).
   // The EVM handlers are registered after this handler, so it must pass these on. EVM game

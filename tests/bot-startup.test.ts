@@ -423,6 +423,74 @@ describe("startBot", () => {
     cleanup.mockRestore();
   });
 
+  test("old tip details are erased daily, also when the cleanup of games fails", async () => {
+    const env = createRuntime();
+    await botModule.startBot(env.runtime);
+    const gameDb = botModule.__test_getGameDatabase();
+    const now = Date.now();
+    const cutoff = now - 30 * 24 * 60 * 60 * 1000;
+    const failure = new Error("disk full");
+    const clock = spyOn(Date, "now");
+    const cleanup = spyOn(gameDb, "cleanupOldGames").mockImplementation(() => {
+      throw failure;
+    });
+    try {
+      for (const sentAt of [cutoff - 1, cutoff]) {
+        clock.mockReturnValue(sentAt);
+        gameDb.recordTip({
+          signature: `synthetic-cleanup-${sentAt}`,
+          chatId: -100,
+          sender: "9042",
+          senderName: "@sender",
+          recipient: "9043",
+          recipientName: "@recipient",
+          amount: 1,
+          tokenTicker: "TKA",
+          tokenDecimals: 0,
+          usd: null,
+        });
+      }
+      clock.mockReturnValue(now);
+
+      env.interval(24 * 60 * 60 * 1000).handler();
+
+      expect(gameDb.getPlayerTips("9042", 0, null).map(({ sentAt }) => sentAt)).toEqual([cutoff]);
+
+      const erase = spyOn(gameDb, "eraseTipDetails").mockImplementation(() => {
+        throw failure;
+      });
+      env.interval(24 * 60 * 60 * 1000).handler();
+      erase.mockRestore();
+      expect(errorSpy).toHaveBeenCalledWith("❌ Tip details cleanup failed:", failure);
+    } finally {
+      clock.mockRestore();
+      cleanup.mockRestore();
+    }
+  });
+
+  test("old tip details are also erased when the bot starts", async () => {
+    const gameDb = botModule.__test_getGameDatabase();
+    const clock = spyOn(Date, "now").mockReturnValue(Date.now() - 31 * 24 * 60 * 60 * 1000);
+    gameDb.recordTip({
+      signature: "synthetic-startup-cleanup",
+      chatId: -100,
+      sender: "9044",
+      senderName: "@sender",
+      recipient: "9045",
+      recipientName: "@recipient",
+      amount: 1,
+      tokenTicker: "TKA",
+      tokenDecimals: 0,
+      usd: null,
+    });
+    clock.mockRestore();
+    expect(gameDb.getPlayerTips("9044", 0, null)).toHaveLength(1);
+
+    await botModule.startBot(createRuntime().runtime);
+
+    expect(gameDb.getPlayerTips("9044", 0, null)).toEqual([]);
+  });
+
   test("the scheduled jobs log a count only when something changed", async () => {
     const env = createRuntime();
     await botModule.startBot(env.runtime);
@@ -581,9 +649,18 @@ describe("internal API", () => {
       const cutoff = Date.UTC(2026, 6, 1);
       const clock = spyOn(Date, "now").mockReturnValue(cutoff - 1);
       try {
-        db.recordWrappedTip("included", "42", "43");
+        const details = {
+          chatId: -100,
+          senderName: "@sender",
+          recipientName: "@recipient",
+          amount: 1,
+          tokenTicker: "TKA",
+          tokenDecimals: 0,
+          usd: null,
+        };
+        db.recordTip({ ...details, signature: "included", sender: "42", recipient: "43" });
         clock.mockReturnValue(cutoff);
-        db.recordWrappedTip("excluded", "43", "42");
+        db.recordTip({ ...details, signature: "excluded", sender: "43", recipient: "42" });
       } finally {
         clock.mockRestore();
       }
@@ -921,7 +998,7 @@ describe("startBot services", () => {
     expect(env.exits).toEqual([0]);
   });
 
-  test("the private and group menus each leave out the other chat type's command", async () => {
+  test("the private and group menus each leave out the other chat type's commands", async () => {
     await botModule.startBot(createRuntime().runtime);
 
     const menus = callsTo("setMyCommands").map((call) =>
@@ -932,7 +1009,10 @@ describe("startBot services", () => {
     if (!all) throw new Error("expected all-commands menu");
     expect(all).toContain("deposit");
     expect(all).toContain("leaderboard");
-    expect(privateMenu).toEqual(all.filter((command) => command !== "leaderboard"));
+    expect(all).toContain("tipboard");
+    expect(privateMenu).toEqual(
+      all.filter((command) => command !== "leaderboard" && command !== "tipboard"),
+    );
     expect(groupMenu).toEqual(all.filter((command) => command !== "deposit"));
   });
 

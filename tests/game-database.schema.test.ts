@@ -120,6 +120,38 @@ describe("GameDatabase schema upgrades and failure handling", () => {
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
+  test("a tip saved before tips had details still counts, and new ones can be saved", () => {
+    seedLegacy(`
+      CREATE TABLE wrapped_tips (
+        signature TEXT PRIMARY KEY, sender TEXT NOT NULL, recipient TEXT NOT NULL,
+        recorded_at INTEGER NOT NULL
+      );
+      INSERT INTO wrapped_tips VALUES ('OLD_TIP', '111', '222', 1000);
+    `);
+
+    const db = open();
+    db.savePlayerMapping("PK_LEGACY", "111");
+    db.recordTip({
+      signature: "NEW_TIP",
+      chatId: 77,
+      sender: "111",
+      senderName: "@ana",
+      recipient: "222",
+      recipientName: "Juan",
+      amount: 5,
+      tokenTicker: "TKA",
+      tokenDecimals: 0,
+      usd: 1.5,
+    });
+
+    expect(db.getWrappedPlayerContext("111", 0, Date.now() + 1)?.tips).toEqual({
+      sent: 2,
+      received: 0,
+    });
+    expect(db.getPlayerTips("111", 0, null).map(({ signature }) => signature)).toEqual(["NEW_TIP"]);
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
   test("reopening preserves the migrated target without retrying the old insert", () => {
     const db = open();
     db.saveGame("TRACKED_GAME", "111", 5, "coinflip");

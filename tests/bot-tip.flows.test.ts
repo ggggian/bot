@@ -3,8 +3,10 @@ import { asRead } from "./helpers/as-read";
 import { fake } from "./helpers/fakes";
 import { Keypair } from "#solana";
 import {
+  answers,
   bot,
   botModule,
+  buttons,
   callsTo,
   failApiMethod,
   clearApiOverride,
@@ -12,8 +14,10 @@ import {
   lastText,
   messageIdOf,
   overrideApiMethod,
+  press,
   resetCalls,
   restoreStubs,
+  sendText,
   stub,
   texts,
   useBotHarness,
@@ -21,6 +25,8 @@ import {
 } from "./helpers/bot-harness";
 import * as priceService from "../src/utils/price-service";
 import { WSOL_MINT } from "../src/utils/constants";
+import { formatCompactDate } from "../src/utils/format-time";
+import type { TipRecord } from "../src/utils/game-database";
 
 useBotHarness();
 
@@ -37,6 +43,7 @@ let parseCalls: any[][];
 let lookups: Record<string, string | undefined>;
 let primed: Array<[string, string]>;
 let loosePrimed: Array<[string, string]>;
+let names: Record<string, string>;
 let savedTokenManager: any;
 let savedGameManager: any;
 let priceSpy: ReturnType<typeof spyOn>;
@@ -67,6 +74,7 @@ beforeEach(async () => {
   lookups = {};
   primed = [];
   loosePrimed = [];
+  names = {};
   savedTokenManager = botModule.__test_getTokenManager();
   savedGameManager = botModule.__test_getGameManager();
   botModule.__test_setTokenManager({
@@ -82,6 +90,7 @@ beforeEach(async () => {
       if (isHandle === true) primed.push([id, name]);
       else loosePrimed.push([id, name]);
     },
+    getLeaderboardDisplayName: async (_ctx: unknown, id: string) => names[id],
   } as any);
   priceSpy = spyOn(priceService, "getUsdPrice").mockResolvedValue(
     fake<priceService.CachedPriceLookup>({ price: 150 }),
@@ -799,5 +808,555 @@ describe("the tip confirmation", () => {
       "Post-transaction action failed:",
     ]);
     expect(errorSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("saved tips", () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const target = { id: TARGET, is_bot: false, first_name: "Target", username: "target" };
+  const tipsDb = () => botModule.__test_getGameDatabase();
+  let savedNetwork: string | undefined;
+
+  beforeEach(() => {
+    tipsDb().clearForTesting();
+    savedNetwork = process.env.SOLANA_NETWORK;
+    // Solscan shows no local network, so tip lines have no 🔎 link here.
+    process.env.SOLANA_NETWORK = "http://localhost:8899";
+  });
+
+  afterEach(() => {
+    if (savedNetwork === undefined) Reflect.deleteProperty(process.env, "SOLANA_NETWORK");
+    else process.env.SOLANA_NETWORK = savedNetwork;
+    tipsDb().clearForTesting();
+  });
+
+  /** Saves a tip of 1 SOL ($10) from the sender to the target in the group, `ago` ms ago. */
+  const saveTip = (overrides: Partial<TipRecord> = {}, ago = 0): number => {
+    const sentAt = Date.now() - ago;
+    const clock = spyOn(Date, "now").mockReturnValue(sentAt);
+    try {
+      tipsDb().recordTip({
+        signature: `synthetic-tip-${++updateId}`,
+        chatId: CHAT,
+        sender: String(SENDER),
+        senderName: "Sender",
+        recipient: String(TARGET),
+        recipientName: "@target",
+        amount: LAMPORTS,
+        tokenTicker: "SOL",
+        tokenDecimals: 9,
+        usd: 10,
+        ...overrides,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+    return sentAt;
+  };
+
+  describe("/tip", () => {
+    test("saves who tipped whom, where, how much and what it was worth", async () => {
+      await tip("/tip 2", { replyFrom: target });
+
+      const saved = {
+        signature: "sol-sig",
+        amount: 2 * LAMPORTS,
+        tokenTicker: "SOL",
+        tokenDecimals: 9,
+        usd: 300,
+        sentAt: expect.any(Number),
+      };
+      expect(tipsDb().getPlayerTips(String(TARGET), 0, CHAT)).toEqual([
+        { ...saved, direction: "received", otherName: "Sender" },
+      ]);
+      expect(tipsDb().getPlayerTips(String(SENDER), 0, CHAT)).toEqual([
+        { ...saved, direction: "sent", otherName: "@target" },
+      ]);
+    });
+
+    test("saves no dollars when the token has no price", async () => {
+      priceSpy.mockResolvedValue(null);
+
+      await tip("/tip 2", { replyFrom: target });
+
+      expect(tipsDb().getPlayerTips(String(TARGET), 0, CHAT)[0]?.usd).toBeNull();
+    });
+
+    test("saves nothing when the transfer fails", async () => {
+      transferSol.mockImplementation(async () => {
+        throw new Error("blockhash not found");
+      });
+
+      await tip("/tip 2", { replyFrom: target });
+
+      expect(tipsDb().getPlayerTips(String(SENDER), 0, null)).toEqual([]);
+    });
+  });
+
+  describe("/tips", () => {
+    test("shows the recipient and the sender the same tip, each from their side", async () => {
+      await tip("/tip 2", { replyFrom: target });
+      const date = formatCompactDate(tipsDb().getPlayerTips(String(TARGET), 0, null)[0]!.sentAt);
+
+      await sendText("/tips", { userId: TARGET, username: "target" });
+      expect(lastCall("sendMessage")?.payload).toMatchObject({
+        chat_id: TARGET,
+        text: [
+          "💸 <b>Tips</b>: @target [30D]",
+          "📥 Received $300.00 • 📤 Sent $0.00",
+          "────────",
+          "All (1)",
+          `• 📥 2 SOL ($300.00) • from Sender • ${date}`,
+        ].join("\n"),
+        parse_mode: "HTML",
+        link_preview_options: { is_disabled: true },
+      });
+      expect(buttons(lastCall("sendMessage"))).toEqual([
+        { text: "Received (1)", data: `tips_tab:received:0:${TARGET}` },
+        { text: "Sent (0)", data: `tips_tab:sent:0:${TARGET}` },
+        { text: "[All (1)]", data: `tips_tab:all:0:${TARGET}` },
+        { text: "🔁 Refresh", data: `tips_refresh:${TARGET}` },
+      ]);
+
+      await sendText("/tips", { userId: SENDER });
+      expect(lastText()).toBe(
+        [
+          "💸 <b>Tips</b>: Tester [30D]",
+          "📥 Received $0.00 • 📤 Sent $300.00",
+          "────────",
+          "All (1)",
+          `• 📤 2 SOL ($300.00) • to @\u2060target • ${date}`,
+        ].join("\n"),
+      );
+    });
+
+    test("keeps the dollars of the day of the tip", async () => {
+      await tip("/tip 2", { replyFrom: target });
+      priceSpy.mockClear();
+      priceSpy.mockResolvedValue(fake<priceService.CachedPriceLookup>({ price: 1 }));
+
+      await sendText("/tips", { userId: TARGET });
+
+      expect(lastText()).toContain("📥 Received $300.00 • ");
+      expect(priceSpy).not.toHaveBeenCalled();
+    });
+
+    test("links each tip to its transaction in a private chat, but not in a group", async () => {
+      const sentAt = saveTip({ signature: "synthetic-link" });
+      process.env.SOLANA_NETWORK = "https://api.mainnet-beta.solana.com";
+
+      await sendText("/tips", { userId: TARGET });
+
+      expect(lastText()?.split("\n").at(-1)).toBe(
+        `• 📥 1 SOL ($10.00) <a href="https://solscan.io/tx/synthetic-link">🔎</a>` +
+          ` • from Sender • ${formatCompactDate(sentAt)}`,
+      );
+
+      await sendText("/tips", { userId: TARGET, chatId: CHAT });
+
+      expect(lastText()?.split("\n").at(-1)).toBe(
+        `• 📥 1 SOL ($10.00) • from Sender • ${formatCompactDate(sentAt)}`,
+      );
+    });
+
+    test("a tip without a price shows no dollars and adds none, and names are escaped", async () => {
+      saveTip();
+      const sentAt = saveTip({
+        senderName: "<Ana & co>",
+        amount: 1_560_000_000_000,
+        tokenTicker: "A&B",
+        tokenDecimals: 6,
+        usd: null,
+      });
+
+      await sendText("/tips", { userId: TARGET });
+
+      const lines = lastText()!.split("\n");
+      expect(lines[1]).toBe("📥 Received $10.00 • 📤 Sent $0.00");
+      expect(lines).toContain(
+        `• 📥 1.5M A&amp;B • from &lt;Ana &amp; co&gt; • ${formatCompactDate(sentAt)}`,
+      );
+      expect(lines.slice(-2)).toEqual([
+        "",
+        "⚠️ I couldn't get a USD price for some tips when they were sent; they count as $0.",
+      ]);
+    });
+
+    test("shows a list whose names and token read like errors", async () => {
+      const sentAt = saveTip({
+        senderName: "Error 404",
+        tokenTicker: "E\u2060R\u2060R\u2060O\u2060R",
+      });
+
+      await sendText("/tips", { userId: TARGET, firstName: "Exception" });
+
+      const lines = asRead(lastText() ?? "").split("\n");
+      expect(lines[0]).toBe("💸 <b>Tips</b>: Exception [30D]");
+      expect(lines.at(-1)).toBe(
+        `• 📥 1 ERROR ($10.00) • from Error 404 • ${formatCompactDate(sentAt)}`,
+      );
+    });
+
+    test("shows the whole amount of a small tip, and shortens it from 1,000 tokens on", async () => {
+      const token = { tokenTicker: "TKA", tokenDecimals: 8, usd: null };
+      for (const [amount, shown] of [
+        [10, "0.0000001"],
+        [99_999_999_999, "999.99999999"],
+        [100_000_000_000, "1k"],
+      ] as const) {
+        const sentAt = saveTip({ ...token, amount });
+
+        await sendText("/tips", { userId: TARGET });
+
+        expect(lastText()!.split("\n")).toContain(
+          `• 📥 ${shown} TKA • from Sender • ${formatCompactDate(sentAt)}`,
+        );
+      }
+    });
+
+    test("in a group, shows only the tips made there, also from the buttons", async () => {
+      saveTip();
+      saveTip({ chatId: SENDER, usd: 5 });
+      const header = [
+        "💸 <b>Tips</b> in this group: Tester [30D]",
+        "📥 Received $10.00 • 📤 Sent $0.00",
+        "────────",
+      ];
+
+      await sendText("/tips", { userId: TARGET, chatId: CHAT });
+      expect(lastText()!.split("\n").slice(0, 4)).toEqual([...header, "All (1)"]);
+
+      await press(`tips_tab:received:0:${TARGET}`, { userId: TARGET, chatId: CHAT });
+      expect(lastText()!.split("\n").slice(0, 4)).toEqual([...header, "📥 Received (1)"]);
+
+      await sendText("/tips", { userId: TARGET });
+      expect(lastText()!.split("\n").slice(0, 4)).toEqual([
+        "💸 <b>Tips</b>: Tester [30D]",
+        "📥 Received $15.00 • 📤 Sent $0.00",
+        "────────",
+        "All (2)",
+      ]);
+    });
+
+    test("says when there are no tips, in the group or anywhere", async () => {
+      saveTip({ chatId: SENDER });
+
+      await sendText("/tips", { userId: TARGET, chatId: CHAT });
+      expect(lastText()).toBe("You don't have any recent tips in this group.");
+
+      await sendText("/tips", { userId: TARGET + 1 });
+      expect(lastText()).toBe("You don't have any recent tips.");
+    });
+
+    test("covers the last 30 days", async () => {
+      saveTip({}, 30 * DAY_MS + 60_000);
+      await sendText("/tips", { userId: TARGET });
+      expect(lastText()).toBe("You don't have any recent tips.");
+
+      saveTip({}, 30 * DAY_MS - 60_000);
+      await sendText("/tips", { userId: TARGET });
+      expect(lastText()).toContain("\nAll (1)\n");
+    });
+
+    test("turns pages of five and opens tabs for its owner", async () => {
+      for (let hours = 0; hours < 6; hours++) saveTip({}, hours * 60 * 60 * 1000);
+      const oldest = tipsDb().getPlayerTips(String(TARGET), 0, null).at(-1)!;
+
+      await press(`tips_tab:received:1:${TARGET}`, { userId: TARGET });
+
+      expect(lastText()!.split("\n").slice(3)).toEqual([
+        "📥 Received (6) • Page 2/2",
+        `• 📥 1 SOL ($10.00) • from Sender • ${formatCompactDate(oldest.sentAt)}`,
+      ]);
+      expect(buttons(lastCall("editMessageText")).slice(3)).toEqual([
+        { text: "◀ Prev", data: `tips_tab:received:0:${TARGET}` },
+        { text: "🔁 Refresh", data: `tips_refresh:${TARGET}` },
+      ]);
+
+      await press(`tips_tab:sent:0:${TARGET}`, { userId: TARGET });
+
+      expect(lastText()!.split("\n").slice(3)).toEqual(["", "<i>No tips in this category.</i>"]);
+      expect(answers()).toEqual([undefined, undefined]);
+
+      await press(`tips_tab:sent:0:${SENDER}`, { userId: SENDER });
+
+      expect(lastText()!.split("\n")[3]).toBe("📤 Sent (6) • Page 1/2");
+
+      await press(`tips_tab:all:1:${SENDER}`, { userId: SENDER });
+
+      expect(lastText()!.split("\n")[3]).toBe("All (6) • Page 2/2");
+    });
+
+    test("a message without a sender is only told to open a direct chat", async () => {
+      await tip("/tips", { from: null });
+
+      expect(texts()).toEqual([
+        "❌ Unable to resolve your Telegram identity. Please open a direct chat with the bot and try again.",
+      ]);
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+
+    test("nobody else can turn or refresh someone's list", async () => {
+      saveTip();
+
+      await press(`tips_tab:sent:0:${TARGET}`, { userId: SENDER });
+      await press(`tips_refresh:${TARGET}`, { userId: SENDER });
+
+      expect(answers()).toEqual(["This isn't your tips list.", "This isn't your tips list."]);
+      expect(callsTo("editMessageText")).toEqual([]);
+    });
+
+    test("refresh goes back to the first page of all the tips", async () => {
+      saveTip();
+
+      await press(`tips_refresh:${TARGET}`, { userId: TARGET });
+
+      expect(lastText()!.split("\n")[3]).toBe("All (1)");
+      expect(answers()).toEqual(["Refreshed!"]);
+    });
+
+    test("a failed read goes through the command error handler", async () => {
+      stub(tipsDb(), "getPlayerTips", () => {
+        throw new Error("db offline");
+      });
+
+      await sendText("/tips", { userId: TARGET });
+
+      expect(errorSpy).toHaveBeenCalledWith("Error in tips command:", expect.any(Error));
+    });
+  });
+
+  describe("/tipboard", () => {
+    const EVA = 71_003;
+    const GONE = 71_004;
+
+    beforeEach(() => {
+      Object.assign(names, {
+        [SENDER]: "Sender",
+        [TARGET]: "@target",
+        [EVA]: "<Eva>",
+        [GONE]: "@gone",
+      });
+      overrideApiMethod("getChatMember", (payload) => ({
+        status: payload.user_id === GONE ? "left" : "member",
+        user: { id: payload.user_id, is_bot: false, first_name: "Member" },
+      }));
+    });
+
+    const askBoard = (command = "/tb") => sendText(command, { userId: SENDER, chatId: CHAT });
+    const checkedIds = () => callsTo("getChatMember").map((call) => call.payload.user_id);
+
+    test("is only available in groups", async () => {
+      await sendText("/tipboard", { userId: SENDER });
+
+      expect(lastText()).toBe("❌ Tipboard is only available in group chats.");
+    });
+
+    test("ranks who sent and who received the most in the group, members only", async () => {
+      saveTip({ usd: 100 });
+      saveTip({ usd: 20 });
+      saveTip({ usd: 45.5, sender: String(EVA) });
+      saveTip({ usd: 500, sender: String(GONE), recipient: String(EVA) });
+      saveTip({ usd: 900, recipient: String(GONE) });
+
+      await askBoard();
+
+      expect(lastCall("sendMessage")?.payload).toMatchObject({
+        chat_id: CHAT,
+        text: [
+          "💸 <b>Test Group</b> Tips [30D]",
+          "",
+          "<b>📤 Top senders</b>",
+          "1. 🥇 <b>Sender</b> $1.0k • 3 tips",
+          "2. 🥈 <b>&lt;Eva&gt;</b> $45.50 • 1 tip",
+          "",
+          "<b>📥 Top receivers</b>",
+          "1. 🥇 <b>&lt;Eva&gt;</b> $500.00 • 1 tip",
+          "2. 🥈 <b>@\u2060target</b> $165.50 • 3 tips",
+        ].join("\n"),
+        parse_mode: "HTML",
+      });
+      // Someone in both lists is checked once.
+      expect(checkedIds().sort()).toEqual([SENDER, TARGET, EVA, GONE]);
+    });
+
+    test("shows a group and people whose names read like errors", async () => {
+      names[SENDER] = "Error 404";
+      saveTip();
+
+      await sendText("/tb", { userId: SENDER, chatId: CHAT, chatTitle: "Trial & Error" });
+
+      expect(asRead(lastText() ?? "")).toBe(
+        [
+          "💸 <b>Trial &amp; Error</b> Tips [30D]",
+          "",
+          "<b>📤 Top senders</b>",
+          "1. 🥇 <b>Error 404</b> $10.00 • 1 tip",
+          "",
+          "<b>📥 Top receivers</b>",
+          "1. 🥇 <b>@target</b> $10.00 • 1 tip",
+        ].join("\n"),
+      );
+    });
+
+    test("counts only the last 30 days of this group's tips", async () => {
+      saveTip({ usd: 1 });
+      saveTip({ usd: 100, chatId: SENDER });
+      saveTip({ usd: 100 }, 30 * DAY_MS + 60_000);
+
+      await askBoard("/tipboard");
+
+      expect(lastText()).toBe(
+        [
+          "💸 <b>Test Group</b> Tips [30D]",
+          "",
+          "<b>📤 Top senders</b>",
+          "1. 🥇 <b>Sender</b> $1.00 • 1 tip",
+          "",
+          "<b>📥 Top receivers</b>",
+          "1. 🥇 <b>@\u2060target</b> $1.00 • 1 tip",
+        ].join("\n"),
+      );
+    });
+
+    test("shows five people per list and asks about no more than it needs", async () => {
+      const people = [1, 2, GONE, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+      people.forEach((id, index) => {
+        names[id] = `P${id}`;
+        saveTip({ sender: String(id), usd: 100 - index });
+      });
+
+      await askBoard();
+
+      const senders = lastText()!.split("\n\n")[1]!.split("\n").slice(1);
+      expect(senders).toEqual([
+        "1. 🥇 <b>P1</b> $100.00 • 1 tip",
+        "2. 🥈 <b>P2</b> $99.00 • 1 tip",
+        "3. 🥉 <b>P3</b> $97.00 • 1 tip",
+        "4. <b>P4</b> $96.00 • 1 tip",
+        "5. <b>P5</b> $95.00 • 1 tip",
+      ]);
+      expect(checkedIds()).not.toContain(11);
+    });
+
+    test("a second look does not ask Telegram about the same people again", async () => {
+      saveTip();
+
+      await askBoard();
+      await askBoard();
+
+      expect(checkedIds()).toEqual([SENDER, TARGET]);
+    });
+
+    test("keeps someone whose tips had no price, and says that they count as $0", async () => {
+      saveTip({ usd: null });
+      saveTip({ usd: 3, sender: String(EVA) });
+
+      await askBoard();
+
+      expect(lastText()).toBe(
+        [
+          "💸 <b>Test Group</b> Tips [30D]",
+          "",
+          "<b>📤 Top senders</b>",
+          "1. 🥇 <b>&lt;Eva&gt;</b> $3.00 • 1 tip",
+          "2. 🥈 <b>Sender</b> $0.00 • 1 tip",
+          "",
+          "<b>📥 Top receivers</b>",
+          "1. 🥇 <b>@\u2060target</b> $3.00 • 2 tips",
+          "",
+          "⚠️ I couldn't get a USD price for some tips when they were sent; they count as $0.",
+        ].join("\n"),
+      );
+    });
+
+    test("says only that there are no tips when everyone with one left", async () => {
+      saveTip({ usd: null, sender: String(GONE), recipient: String(GONE + 1) });
+      overrideApiMethod("getChatMember", (payload) => ({
+        status: "left",
+        user: { id: payload.user_id, is_bot: false, first_name: "Member" },
+      }));
+
+      await askBoard();
+
+      expect(lastText()).toBe(
+        "💸 <b>Tips</b> [30D]\n\nNo tips yet - send one with /tip to appear here.",
+      );
+    });
+
+    test("says when Telegram gives no answer about someone, who may be missing", async () => {
+      saveTip();
+      saveTip({ sender: String(EVA) });
+      overrideApiMethod("getChatMember", (payload) =>
+        payload.user_id === EVA
+          ? { ok: false, error_code: 500, description: "Internal Server Error" }
+          : {
+              status: "member",
+              user: { id: payload.user_id, is_bot: false, first_name: "Member" },
+            },
+      );
+
+      await askBoard();
+
+      expect(lastText()).toBe(
+        [
+          "💸 <b>Test Group</b> Tips [30D]",
+          "",
+          "<b>📤 Top senders</b>",
+          "1. 🥇 <b>Sender</b> $10.00 • 1 tip",
+          "",
+          "<b>📥 Top receivers</b>",
+          "1. 🥇 <b>@\u2060target</b> $20.00 • 2 tips",
+          "",
+          "⚠️ I couldn't check if some people are still in this group, so they may be missing. Try again in a moment.",
+        ].join("\n"),
+      );
+    });
+
+    test("does not say that there are no tips when Telegram gives no answer", async () => {
+      saveTip();
+      failApiMethod("getChatMember", "Too Many Requests: retry after 90", 429);
+
+      await askBoard();
+
+      expect(lastText()).toBe(
+        "💸 <b>Test Group</b> Tips [30D]\n\n" +
+          "⚠️ I couldn't check if some people are still in this group, so they may be missing. Try again in a moment.",
+      );
+    });
+
+    test("leaves out a list whose people all left", async () => {
+      saveTip({ recipient: String(GONE) });
+
+      await askBoard();
+
+      expect(lastText()).toBe(
+        [
+          "💸 <b>Test Group</b> Tips [30D]",
+          "",
+          "<b>📤 Top senders</b>",
+          "1. 🥇 <b>Sender</b> $10.00 • 1 tip",
+        ].join("\n"),
+      );
+    });
+
+    test("says when nobody here has tips", async () => {
+      await askBoard();
+
+      expect(lastText()).toBe(
+        "💸 <b>Tips</b> [30D]\n\nNo tips yet - send one with /tip to appear here.",
+      );
+      expect(checkedIds()).toEqual([]);
+    });
+
+    test("a failed read goes through the command error handler", async () => {
+      stub(tipsDb(), "getTipTotals", () => {
+        throw new Error("db offline");
+      });
+
+      await askBoard();
+
+      expect(errorSpy).toHaveBeenCalledWith("Error in tipboard command:", expect.any(Error));
+    });
   });
 });

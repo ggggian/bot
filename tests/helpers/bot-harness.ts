@@ -178,18 +178,18 @@ type ChatOptions = {
   chatType?: "private" | "group" | "supergroup";
   username?: string;
   firstName?: string;
+  chatTitle?: string;
 };
 
 const chatFor = ({
   chatId,
   chatType,
+  chatTitle = "Test Group",
   userId,
 }: Required<Pick<ChatOptions, "userId">> & ChatOptions) => {
   const id = chatId ?? userId;
   const type = chatType ?? (id > 0 ? "private" : "supergroup");
-  return type === "private"
-    ? { id, type, first_name: "Tester" }
-    : { id, type, title: "Test Group" };
+  return type === "private" ? { id, type, first_name: "Tester" } : { id, type, title: chatTitle };
 };
 
 export const sendText = async (

@@ -69,6 +69,8 @@ describe("Game callback guard", () => {
   test("skips pagination callbacks", () => {
     expect(botModule.__test_shouldSkipGenericGameCallback("active_page:1")).toBe(true);
     expect(botModule.__test_shouldSkipGenericGameCallback("public_page:2")).toBe(true);
+    expect(botModule.__test_shouldSkipGenericGameCallback("tips_tab:sent:1:42")).toBe(true);
+    expect(botModule.__test_shouldSkipGenericGameCallback("tips_refresh:42")).toBe(true);
   });
 
   test("skips buy-alert swap callbacks", () => {

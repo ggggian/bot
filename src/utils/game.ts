@@ -14,6 +14,7 @@ import {
   TOKEN_PROGRAM_ID,
 } from "#token";
 import { Context } from "grammy";
+import type { InlineKeyboardButton } from "grammy/types";
 
 import { WalletManager } from "./wallet";
 import {
@@ -29,10 +30,12 @@ import { buildFriendlyShortfallMessage, formatUserFriendlyError } from "./errors
 import {
   formatUsdValue as formatUsdValueText,
   formatCompactTokenDisplay,
+  formatCompactUsd,
   formatAmount,
   escapeHtml,
 } from "./format-amount";
-import { formatDuration } from "./format-time";
+import { formatCompactDate, formatDuration } from "./format-time";
+import { buildHistoryKeyboard, pageOf } from "./history-pages";
 import {
   DEFAULT_NULL_ADDRESS,
   GAME_CREATION_RATE_LIMIT_WINDOW_MS,
@@ -51,7 +54,6 @@ import {
   GAME_MESSAGE_USERNAME_LOOKUP_CONCURRENCY,
   GAME_MESSAGE_NETWORK_LOOKUP_MAX_PARTICIPANTS,
   GAMES_HISTORY_LIMIT,
-  GAMES_PER_PAGE,
 } from "./constants";
 import { ChatDatabase } from "./chat-database";
 import {
@@ -521,21 +523,6 @@ export interface GameHistoryResult {
  * Tab identifier for /games pagination.
  */
 export type GamesTab = "won" | "lost" | "cancelled" | "all";
-
-/**
- * Format a timestamp as a compact date: "19 Dec 00:02"
- */
-const formatCompactDate = (timestamp: number): string => {
-  return new Date(timestamp)
-    .toLocaleString("en-GB", {
-      day: "2-digit",
-      month: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    })
-    .replace(",", "");
-};
 
 /** A stored game amount as a number. A negative amount or one that is not finite counts as zero. */
 const toNonNegativeAmount = (value: unknown): number => {
@@ -6473,21 +6460,12 @@ export class GameManager {
    * ────────
    */
   public formatGamesHeader(username: string, result: GameHistoryResult): string {
-    const formatUsd = (value: number): string => {
-      if (value >= 1000) {
-        const k = value / 1000;
-        return k >= 10 ? `$${Math.round(k)}k` : `$${k.toFixed(1)}k`;
-      }
-      // Always show 2 decimal places for consistency with leaderboard
-      return `$${value.toFixed(2)}`;
-    };
-
     // Always show USD - games can be in multiple tokens so we can't show token amounts
-    const wonUsd = formatUsd(result.won.totalUsd);
-    const lostUsd = formatUsd(result.lost.totalUsd);
+    const wonUsd = formatCompactUsd(result.won.totalUsd);
+    const lostUsd = formatCompactUsd(result.lost.totalUsd);
     const netUsd = result.won.totalUsd - result.lost.totalUsd;
     const netSign = netUsd >= 0 ? "+" : "-";
-    const netStr = formatUsd(Math.abs(netUsd));
+    const netStr = formatCompactUsd(Math.abs(netUsd));
 
     // Calculate win rate from game counts
     const wins = result.won.games.length;
@@ -6552,10 +6530,7 @@ export class GameManager {
     }
 
     // Paginate
-    const totalPages = Math.ceil(games.length / GAMES_PER_PAGE);
-    const safePage = Math.max(0, Math.min(page, totalPages - 1));
-    const start = safePage * GAMES_PER_PAGE;
-    const pageGames = games.slice(start, start + GAMES_PER_PAGE);
+    const { items: pageGames, label: pageInfo } = pageOf(games, page);
 
     // Deduplicate identical games (same amount, tickets, creator, date minute)
     // Collapse to "×N" suffix
@@ -6593,8 +6568,6 @@ export class GameManager {
       })
       .join("\n");
 
-    const pageInfo = totalPages > 1 ? ` • Page ${safePage + 1}/${totalPages}` : "";
-
     return `${header}\n${sectionTitle}${pageInfo}\n${gameLines}`;
   }
 
@@ -6606,80 +6579,22 @@ export class GameManager {
     result: GameHistoryResult,
     currentTab: GamesTab,
     currentPage: number,
-  ): any[][] {
-    const keyboard: any[][] = [];
-
-    // Row 1: Tabs
-    const tabs: Array<{ label: string; tab: GamesTab; count: number }> = [
-      { label: "Won", tab: "won", count: result.won.games.length },
-      { label: "Lost", tab: "lost", count: result.lost.games.length },
-      { label: "Canc", tab: "cancelled", count: result.cancelled.games.length },
-      {
-        label: "All",
-        tab: "all",
-        count: result.won.games.length + result.lost.games.length + result.cancelled.games.length,
-      },
-    ];
-
-    const tabRow = tabs.map(({ label, tab, count }) => {
-      const isActive = tab === currentTab;
-      const displayLabel = isActive ? `[${label} (${count})]` : `${label} (${count})`;
-      return {
-        text: displayLabel,
-        callback_data: `games_tab:${tab}:0:${telegramId}`,
-      };
-    });
-    keyboard.push(tabRow);
-
-    // Row 2: Pagination (if needed)
-    const games =
-      currentTab === "all"
-        ? [...result.won.games, ...result.lost.games, ...result.cancelled.games]
-        : currentTab === "won"
-          ? result.won.games
-          : currentTab === "lost"
-            ? result.lost.games
-            : result.cancelled.games;
-
-    const totalPages = Math.ceil(games.length / GAMES_PER_PAGE);
-
-    if (totalPages > 1) {
-      const navRow: any[] = [];
-
-      // Prev button
-      if (currentPage > 0) {
-        navRow.push({
-          text: "◀ Prev",
-          callback_data: `games_tab:${currentTab}:${currentPage - 1}:${telegramId}`,
-        });
-      }
-
-      // Refresh button
-      navRow.push({
-        text: "🔁 Refresh",
-        callback_data: `games_refresh:${telegramId}`,
-      });
-
-      // Next button
-      if (currentPage < totalPages - 1) {
-        navRow.push({
-          text: "Next ▶",
-          callback_data: `games_tab:${currentTab}:${currentPage + 1}:${telegramId}`,
-        });
-      }
-
-      keyboard.push(navRow);
-    } else {
-      // Just refresh button
-      keyboard.push([
-        {
-          text: "🔁 Refresh",
-          callback_data: `games_refresh:${telegramId}`,
-        },
-      ]);
-    }
-
-    return keyboard;
+  ): InlineKeyboardButton.CallbackButton[][] {
+    const won = result.won.games.length;
+    const lost = result.lost.games.length;
+    const cancelled = result.cancelled.games.length;
+    return buildHistoryKeyboard(
+      "games",
+      telegramId,
+      [
+        { label: "Won", tab: "won", count: won },
+        { label: "Lost", tab: "lost", count: lost },
+        { label: "Canc", tab: "cancelled", count: cancelled },
+        { label: "All", tab: "all", count: won + lost + cancelled },
+      ],
+      currentTab,
+      currentPage,
+    );
   }
 
   /**
@@ -8678,4 +8593,3 @@ export const __test_resolveGameMedia = resolveGameMedia;
 export const __test_coerceLamportValue = coerceLamportValue;
 export const __test_isDefinitiveGameCreationFailure = isDefinitiveGameCreationFailure;
 export const __test_categorizeGame = categorizeGame;
-export const __test_formatCompactDate = formatCompactDate;

@@ -29,3 +29,18 @@ export function formatDuration(seconds: number): string {
   const totalDays = Math.floor(totalHours / 24);
   return `${totalDays}d`;
 }
+
+/**
+ * Format a timestamp as a compact date: "19 Dec 00:02"
+ */
+export function formatCompactDate(timestamp: number): string {
+  return new Date(timestamp)
+    .toLocaleString("en-GB", {
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    })
+    .replace(",", "");
+}

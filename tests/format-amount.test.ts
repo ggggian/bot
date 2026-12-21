@@ -5,6 +5,7 @@ import {
   escapeHtml,
   formatAmount,
   formatCompactTokenDisplay,
+  formatCompactUsd,
   formatRate,
   formatSignedPercent,
   formatTokenDisplay,
@@ -408,4 +409,16 @@ test.each<[number, string]>([
   [1.23e30, "1.23e+30"],
 ])("formatRate(%p) is %s", (value, expected) => {
   expect(formatRate(value)).toBe(expected);
+});
+
+test.each<[number, string]>([
+  [0, "$0.00"],
+  [21, "$21.00"],
+  [999.99, "$999.99"],
+  [1_000, "$1.0k"],
+  [1_540, "$1.5k"],
+  [10_000, "$10k"],
+  [25_400, "$25k"],
+])("formatCompactUsd(%p) is %s", (value, expected) => {
+  expect(formatCompactUsd(value)).toBe(expected);
 });

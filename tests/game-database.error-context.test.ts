@@ -335,6 +335,11 @@ describe("GameDatabase error context", () => {
       () => db.migrateChatId(-1, -2),
     ],
     [
+      "migrating tips",
+      { parts: ["UPDATE wrapped_tips SET chat_id"] },
+      () => db.migrateChatId(-1, -2),
+    ],
+    [
       "getting game messages",
       { parts: ["SELECT chat_id, message_id FROM game_messages"] },
       () => db.getGameMessages("G"),
@@ -518,8 +523,31 @@ describe("GameDatabase error context", () => {
     [
       "saving confirmed tip",
       { parts: ["INSERT INTO wrapped_tips"] },
-      () => db.recordWrappedTip("SIG", "7", "8"),
+      () =>
+        db.recordTip({
+          signature: "SIG",
+          chatId: -100,
+          sender: "7",
+          senderName: "@sender",
+          recipient: "8",
+          recipientName: "@recipient",
+          amount: 1,
+          tokenTicker: "TKA",
+          tokenDecimals: 0,
+          usd: null,
+        }),
     ],
+    [
+      "erasing old tip details",
+      { parts: ["UPDATE wrapped_tips SET chat_id = NULL"] },
+      () => db.eraseTipDetails(1),
+    ],
+    [
+      "getting player tips",
+      { parts: ["UNION ALL", "FROM wrapped_tips"] },
+      () => db.getPlayerTips("7", 0, null),
+    ],
+    ["getting tip totals", { parts: ["TOTAL(usd)"] }, () => db.getTipTotals(-100, 0, "sender")],
     [
       "reserving Wrapped group announcement",
       { parts: ["INSERT OR IGNORE INTO wrapped_announcements"] },

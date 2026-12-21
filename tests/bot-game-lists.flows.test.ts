@@ -128,6 +128,8 @@ describe("/help", () => {
         "/deposit: Add funds (private chat)",
         "/withdraw &lt;address&gt; &lt;amount&gt; [token]: Send to another wallet (or /wh)",
         "/tip @user &lt;amount&gt; [token]: Tip someone, or reply to their message",
+        "/tips: Your recent tips",
+        "/tipboard: Top tippers in this group (or /tb)",
         "",
         "<b>⚙️ Chat</b>",
         "/settings: Default token, players, privacy, media, timeout and buy alerts for group admins (or /config)",
@@ -442,6 +444,15 @@ describe("games list callbacks", () => {
 
     expect(itemAt(callsTo("editMessageText"), -1).payload).toMatchObject(listEdit("won", 12));
     expect(answers()).toEqual([undefined]);
+  });
+
+  test("each tab opens from its button", async () => {
+    for (const tab of ["won", "lost", "cancelled", "all"]) {
+      await press(`games_tab:${tab}:0:${USER}`, { userId: USER });
+
+      expect(itemAt(callsTo("editMessageText"), -1).payload).toMatchObject(listEdit(tab, 0));
+    }
+    expect(answers()).toEqual([undefined, undefined, undefined, undefined]);
   });
 
   test("other users cannot page someone else's list", async () => {

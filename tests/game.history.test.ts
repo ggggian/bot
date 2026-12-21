@@ -601,7 +601,7 @@ describe("buildGamesKeyboard", () => {
     ]);
 
     const cancelled = gm.buildGamesKeyboard("42", res(), "cancelled", 0);
-    expect(cancelled[0]![2].text).toBe("[Canc (2)]");
+    expect(cancelled[0]![2]!.text).toBe("[Canc (2)]");
     expect(cancelled[1]).toEqual([{ text: "🔁 Refresh", callback_data: "games_refresh:42" }]);
   });
 });
