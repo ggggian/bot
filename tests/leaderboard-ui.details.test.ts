@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { asRead } from "./helpers/as-read";
 import {
   buildEmptyGlobalLeaderboardMessage,
   buildEmptyLeaderboardMessage,
@@ -48,6 +49,19 @@ describe("leaderboard rows", () => {
   test("shows the chat title without outer spaces, then the rank, medal, name and stats", () => {
     expect(buildLeaderboardMessage({ chatTitle: "  My <Chat>  ", players: [player()] })).toBe(
       "🏆 <b>My &lt;Chat&gt;</b> [30D]\n\n1. 🥇 <b>Ana</b>\n+$2.50 • 1 win • 1 loss • 50% WR",
+    );
+  });
+
+  test("a chat and players whose names read like errors are shown", () => {
+    const message = buildLeaderboardMessage({
+      chatTitle: "Trial & Error",
+      players: [player({ displayName: "@error" }), player({ displayName: "Error 404" })],
+    });
+
+    expect(asRead(message)).toBe(
+      "🏆 <b>Trial &amp; Error</b> [30D]\n\n" +
+        "1. 🥇 <b>@error</b>\n+$2.50 • 1 win • 1 loss • 50% WR\n\n" +
+        "2. 🥈 <b>Error 404</b>\n+$2.50 • 1 win • 1 loss • 50% WR",
     );
   });
 

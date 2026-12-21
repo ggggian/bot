@@ -24,6 +24,9 @@ const SOLANA_DIAGNOSTIC =
 const JUPITER_DIAGNOSTIC =
   /\bJupiter\b[^\n]{0,100}\b(?:error|failed|failure|invalid|missing|request|response|status)\b|\b(?:failed|error)\b[^\n]{0,80}\bJupiter\b/i;
 
+// An @username is a name, whatever it says. A word joiner can follow the "@".
+const USERNAME = /@\u2060?\w+/g;
+
 // The validator and exception checks already catch the JSON keys "code", "issues", "path" and "error".
 const DIAGNOSTIC_KEYS = ["cause", "errormessage", "message", "stack", "status", "statustext"];
 
@@ -52,7 +55,8 @@ const looksLikeSerializedDiagnostic = (text: string): boolean => {
  * Detect diagnostics by their structure and protocol vocabulary, rather than
  * depending on individual known error sentences.
  */
-export const containsRawErrorDetails = (text: string): boolean => {
+export const containsRawErrorDetails = (message: string): boolean => {
+  const text = message.replace(USERNAME, "@");
   return (
     looksLikeSerializedDiagnostic(text) ||
     EXCEPTION_NAME.test(text) ||

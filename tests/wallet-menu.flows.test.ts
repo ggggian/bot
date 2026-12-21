@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { asRead } from "./helpers/as-read";
 import {
   answers,
   calls,
@@ -79,6 +80,27 @@ describe("/start, /balance and /wallet", () => {
 
     expect(walletCard()?.payload.chat_id).toBe(USER);
     expect(cardText()).toContain("SOL: <code>2</code> SOL");
+  });
+
+  test("/balance still shows the wallet after someone sends a token called ERROR", async () => {
+    const token = { balance: 5, decimals: 0, rawBalance: "5", formattedBalance: "5" };
+    stub(wallet, "getWalletTokenBalancePage", async () => ({
+      tokenBalances: [
+        { ...token, mint: "BonkMint", ticker: "BONK", decimalBalance: 5 },
+        { ...token, mint: "SpamMint", ticker: "ERROR", decimalBalance: 5 },
+      ],
+      page: 1,
+      pageCount: 1,
+      heldMints: ["BonkMint", "SpamMint"],
+      complete: true,
+    }));
+
+    await sendText("/balance", { userId: USER });
+
+    const lines = asRead(cardText()).split("\n");
+    expect(lines).toContain("SOL: <code>2</code> SOL");
+    expect(lines).toContain("BONK: <code>5</code>");
+    expect(lines).toContain("ERROR: <code>5</code>");
   });
 
   test("/wallet and /balance send the same wallet as /start", async () => {

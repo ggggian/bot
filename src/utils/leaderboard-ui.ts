@@ -1,5 +1,8 @@
 import { escapeHtml } from "./format-amount";
-import { sanitizeTelegramDisplayNameWithoutMention } from "./telegram-display";
+import {
+  sanitizeTelegramDisplayName,
+  sanitizeTelegramDisplayNameWithoutMention,
+} from "./telegram-display";
 
 export type LeaderboardPlayerStats = Omit<LeaderboardPlayerDisplay, "displayName">;
 
@@ -59,7 +62,7 @@ export const buildLeaderboardMessage = ({
   allPlayers,
 }: BuildLeaderboardMessageArgs): string => {
   const heading = chatTitle
-    ? `🏆 <b>${escapeHtml(chatTitle.trim())}</b> [30D]`
+    ? `🏆 <b>${escapeHtml(sanitizeTelegramDisplayName(chatTitle))}</b> [30D]`
     : "🏆 <b>Leaderboard</b> [30D]";
 
   const rows = players.map((player, index) => formatLeaderboardRow(player, index)).join("\n\n");

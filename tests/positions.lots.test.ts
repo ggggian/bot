@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { asRead } from "./helpers/as-read";
 import { WSOL_MINT } from "../src/utils/constants";
 import {
   USDC_MINT,
@@ -355,6 +356,12 @@ describe("position cards", () => {
         "Unrealized: 0% (+$0)",
         "Spent: 0.5 SOL, 1 buy",
       ].join("\n"),
+    );
+  });
+
+  test("a card names a token called ERROR", () => {
+    expect(asRead(formatPositionMessage(position({ ticker: "ERROR" })))).toStartWith(
+      `📊 ERROR ${dexLink}\n`,
     );
   });
 

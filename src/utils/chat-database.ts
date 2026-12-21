@@ -1,5 +1,6 @@
 import type { ChatBuyAlertConfig, ChatGameSettings, ChatTokenConfig } from "../types";
 import { BaseDatabase, initializeDatabaseSingleton } from "./base-database";
+import { hideFromErrorGuard } from "./telegram-display";
 
 /** A `chat_buy_alerts` row as SQLite returns it: `enabled` is the integer 0 or 1. */
 interface ChatBuyAlertRow {
@@ -122,11 +123,12 @@ export class ChatDatabase extends BaseDatabase {
   }
 
   public getChatDefaultToken(chatId: number): ChatTokenConfig | null {
-    return this.get<ChatTokenConfig>(
+    const row = this.get<ChatTokenConfig>(
       "SELECT * FROM chat_token_configs WHERE chat_id = ?",
       [chatId],
       "getting chat default token",
     );
+    return row && { ...row, token_ticker: hideFromErrorGuard(row.token_ticker) };
   }
 
   public removeChatDefaultToken(chatId: number): void {
@@ -375,7 +377,7 @@ export class ChatDatabase extends BaseDatabase {
       chat_id: row.chat_id,
       enabled: row.enabled === 1,
       token_mint: row.token_mint ?? null,
-      token_ticker: row.token_ticker ?? null,
+      token_ticker: row.token_ticker && hideFromErrorGuard(row.token_ticker),
       min_sol_lamports: row.min_sol_lamports ?? null,
       media_file_id: row.media_file_id ?? null,
       media_type: mediaType,

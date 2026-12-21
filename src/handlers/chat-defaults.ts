@@ -25,6 +25,7 @@ import {
   resolveChatTimeout,
 } from "../utils/chat-settings";
 import { escapeHtml } from "../utils/format-amount";
+import { hideFromErrorGuard, sanitizeTelegramDisplayName } from "../utils/telegram-display";
 import type { AbortSignal } from "abort-controller";
 import { mediaSettingDelivery } from "../utils/telegram-retry";
 import { withTelegramDeadline } from "../utils/telegram-deadline";
@@ -154,7 +155,7 @@ const buildSettingsSummary = (chatId: number, deps: ChatDefaultsModuleDeps): str
     const setByDisplay = setByDisplayName
       ? setByDisplayName.startsWith("@")
         ? escapeHtml(setByDisplayName)
-        : `@${escapeHtml(setByDisplayName)}`
+        : `@${escapeHtml(sanitizeTelegramDisplayName(setByDisplayName))}`
       : `User ${chatToken.set_by_telegram_id}`;
     tokenLine = `🪙 Token: ${escapeHtml(chatToken.token_ticker)} (set by ${setByDisplay})\n🏷️ Mint: <code>${escapeHtml(chatToken.token_mint)}</code>`;
   } else {
@@ -403,7 +404,7 @@ const handleTokenChange = async (
   if (lock && !ownsInputSession(lock)) return;
   if (!knownToken) {
     const allTokens = tokenManager.getSupportedGameTokens();
-    const escapedTokenInput = escapeHtml(tokenInput.toUpperCase());
+    const escapedTokenInput = escapeHtml(hideFromErrorGuard(tokenInput.toUpperCase()));
     let response = `❌ Token "${escapedTokenInput}" not found.\n\n`;
 
     if (allTokens.length > 0) {

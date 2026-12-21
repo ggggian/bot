@@ -174,7 +174,12 @@ import { patchReplyBehavior } from "./utils/reply-patch";
 import { buildTransactionLinkMessage, NetworkDetector } from "./utils/network-detector";
 import { buildProcessingStatus } from "./utils/trade-ui";
 import { respondWithMenu } from "./utils/menu-response";
-import { getTelegramUserDisplayName } from "./utils/telegram-display";
+import {
+  getTelegramUserDisplayName,
+  hideFromErrorGuard,
+  sanitizeTelegramDisplayName,
+  withoutWordJoiners,
+} from "./utils/telegram-display";
 import { handleCoinflipCommand } from "./handlers/game";
 import { createGameSetupModule, GAME_SETUP_COPY } from "./handlers/game-setup";
 import { createGameCommandsModule } from "./handlers/game-commands";
@@ -1513,7 +1518,8 @@ const parsePublicGamesFilter = (args: string[]): PublicGamesFilter | undefined |
       filter.gameType = gameType;
       continue;
     }
-    const ticker = arg.replace(/^\$/, "").toUpperCase();
+    // A ticker copied from a message can hold word joiners.
+    const ticker = withoutWordJoiners(arg).replace(/^\$/, "").toUpperCase();
     if (filter.ticker || !PUBLIC_FILTER_TICKER_PATTERN.test(ticker)) return null;
     filter.ticker = ticker;
   }
@@ -1540,7 +1546,7 @@ const parsePublicPageCallbackData = (
 const describePublicFilter = (filter: PublicGamesFilter): string =>
   [
     filter.gameType ? filter.gameType.charAt(0).toUpperCase() + filter.gameType.slice(1) : null,
-    filter.ticker ?? null,
+    filter.ticker ? hideFromErrorGuard(filter.ticker) : null,
   ]
     .filter((part): part is string => Boolean(part))
     .join(" • ");
@@ -2074,7 +2080,7 @@ const processPlayerEvent = async (
       if (creatorPublicKey !== playerPublicKey) {
         try {
           const displayName = await gameManager.getPlayerUsername(apiCtx, playerPublicKey);
-          const safeDisplayName = escapeHtml(displayName);
+          const safeDisplayName = escapeHtml(sanitizeTelegramDisplayName(displayName));
 
           // Get game data for origin chat and type
           const gameData = gameDb.getGame(gameAddress);
@@ -2279,7 +2285,7 @@ const processGameCompletion = async (
         const safeWinnerDisplay =
           winnerDisplay === formatPlayerAddress(winnerAddress)
             ? buildPlayerProfileLink(winnerAddress)
-            : escapeHtml(winnerDisplay);
+            : escapeHtml(sanitizeTelegramDisplayName(winnerDisplay));
         const gameTypeLabel =
           gameData?.game_type === "coinflip"
             ? "coinflip"
@@ -3934,7 +3940,7 @@ const handleTipCommand = async (ctx: Context): Promise<void> => {
     console.warn("Failed to fetch token price for tip:", priceError);
   }
 
-  const tipDescription = `Tip of ${parsedAmount.formattedAmount}${usdSuffix} to ${recipientName}`;
+  const tipDescription = `Tip of ${parsedAmount.formattedAmount}${usdSuffix} to ${sanitizeTelegramDisplayName(recipientName)}`;
 
   try {
     const recipientPubKey = await wallet.getPublicKey(recipientTelegramId);
@@ -4190,8 +4196,8 @@ const gamesListName = (from: User | undefined): string => {
   if (from?.username) {
     return `@${from.username}`;
   }
-  // Stryker disable next-line OptionalChaining,StringLiteral: only a known user gets here, and Telegram first names are never empty
-  return from?.first_name || "Player";
+  // Stryker disable next-line OptionalChaining: only a known user gets here
+  return sanitizeTelegramDisplayName(from?.first_name);
 };
 
 /**
@@ -6192,7 +6198,7 @@ const handleSwapToTokenInput = async (ctx: any, userState: any, tokenInput: stri
   const loadingLines = [
     "🔍 <b>Looking up token…</b>",
     "",
-    `<b>Input:</b> ${escapeHtml(trimmedInput)}`,
+    `<b>Input:</b> ${escapeHtml(hideFromErrorGuard(trimmedInput))}`,
     "",
     "<i>This usually takes a few seconds.</i>",
   ];
@@ -6234,7 +6240,7 @@ const handleSwapToTokenInput = async (ctx: any, userState: any, tokenInput: stri
     const messageLines = [
       "❌ <b>Token Not Found</b>",
       "",
-      `<b>Input:</b> ${escapeHtml(trimmedInput)}`,
+      `<b>Input:</b> ${escapeHtml(hideFromErrorGuard(trimmedInput))}`,
       "",
       "Please enter a valid token symbol or paste a contract address.",
       "",

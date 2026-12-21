@@ -160,3 +160,14 @@ test("ChatDatabase migration to the same id changes nothing", () => {
 
   expect(db.getChatGameSettings(-7)?.coinflip_max_players).toBe(2);
 });
+
+test("saved chat tokens called ERROR are read past the error guard", () => {
+  db = ChatDatabase.getInstance();
+  const hidden = "E\u2060R\u2060R\u2060O\u2060R";
+
+  db.setChatDefaultToken(124, "mint", "ERROR", "user1");
+  db.upsertChatBuyAlerts(124, { token_mint: "mint", token_ticker: "ERROR" });
+
+  expect(db.getChatDefaultToken(124)?.token_ticker).toBe(hidden);
+  expect(db.getChatBuyAlerts(124)?.token_ticker).toBe(hidden);
+});

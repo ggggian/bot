@@ -16,6 +16,7 @@ import {
   useBotHarness,
   wallet,
 } from "./helpers/bot-harness";
+import { asRead } from "./helpers/as-read";
 import * as priceService from "../src/utils/price-service";
 import { WSOL_MINT } from "../src/utils/constants";
 import { buildEmptyLeaderboardMessage } from "../src/utils/leaderboard-ui";
@@ -123,7 +124,10 @@ describe("player join announcements", () => {
     botModule.__test_setGameManager(savedGameManager);
   });
 
-  test("a join is announced when the game store cannot name the creator", async () => {
+  test.each([
+    ["when the game store cannot name the creator", "Joiner"],
+    ["when the player's name reads like an error", "Error 404"],
+  ])("a join is announced %s", async (_case, name) => {
     const player = (await Keypair.generate()).publicKey;
     const gameKey = (await Keypair.generate()).publicKey;
     // This store has no getCreatorInfo, so nobody is treated as the creator.
@@ -137,7 +141,7 @@ describe("player join announcements", () => {
     } as any);
     botModule.__test_setGameManager({
       updateGameMessageFromData: async () => {},
-      getPlayerUsername: async () => "Joiner",
+      getPlayerUsername: async () => name,
       getActiveGameMessages: () => new Map(),
     } as any);
 
@@ -157,7 +161,7 @@ describe("player join announcements", () => {
 
     const sent = callsTo("sendMessage").filter((call) => call.payload.chat_id === 77);
     expect(sent).toHaveLength(1);
-    expect(sent[0]!.payload.text).toBe("👤 <b>Joiner</b> joined the coinflip!");
+    expect(asRead(sent[0]!.payload.text)).toBe(`👤 <b>${name}</b> joined the coinflip!`);
     expect(sent[0]!.payload.reply_to_message_id).toBe(301);
   });
 });
@@ -232,6 +236,14 @@ describe("game completion announcements", () => {
     await botModule.__test_processGameCompletion("GAME_NAMED_WINNER", winner);
 
     expect(texts().some((text) => text.includes("<b>A&amp;B</b> won the coinflip!"))).toBe(true);
+  });
+
+  test("a winner whose name reads like an error is announced", async () => {
+    setup("coinflip", () => "Error 404");
+
+    await botModule.__test_processGameCompletion("GAME_ERROR_WINNER", "winner-address");
+
+    expect(texts().map(asRead)).toEqual(["🏆 <b>Error 404</b> won the coinflip!"]);
   });
 
   test.each([

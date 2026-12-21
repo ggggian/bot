@@ -177,6 +177,7 @@ type ChatOptions = {
   chatId?: number;
   chatType?: "private" | "group" | "supergroup";
   username?: string;
+  firstName?: string;
 };
 
 const chatFor = ({
@@ -224,7 +225,7 @@ export const sendText = async (
       from: {
         id: userId,
         is_bot: false,
-        first_name: "Tester",
+        first_name: options.firstName ?? "Tester",
         ...(options.username ? { username: options.username } : {}),
       },
       ...content,

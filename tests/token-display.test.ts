@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { asRead } from "./helpers/as-read";
 import {
   abbreviateMint,
   resolveTokenDisplaySymbols,
@@ -64,4 +65,12 @@ test("uses a stable fallback when a token is removed during display name resolut
   ];
 
   expect(resolveTokenDisplaySymbols(tokens)).toEqual(["XYZ (1234…8901)", "XYZ (TOKEN)"]);
+});
+
+test.each([
+  ["ＥＲＲＯＲ", "ERROR"],
+  ["ER\u200BROR", "ERROR"],
+  ["ERROR 404 COIN", "ERROR 404…"],
+])("a message shows the error-like symbol %p", (symbol, shown) => {
+  expect(asRead(`${sanitizeTokenSymbol(symbol)}: 1.5`)).toBe(`${shown}: 1.5`);
 });

@@ -1,6 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Api } from "grammy";
 import { readProtectedSecretFile } from "../utils/secrets";
+import { sanitizeTelegramDisplayName } from "../utils/telegram-display";
 import { verifyInitData } from "./wrapped-auth";
 
 type Bot = {
@@ -110,7 +111,7 @@ export async function prepareWrappedCard(
     const auth = check(initData, String(bot.botInfo.id), now, 1500);
     const name =
       showName === true && auth.displayName
-        ? auth.displayName
+        ? sanitizeTelegramDisplayName(auth.displayName)
             .replaceAll("&", "&amp;")
             .replaceAll("<", "&lt;")
             .replaceAll(">", "&gt;") + " · "

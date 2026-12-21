@@ -4,6 +4,7 @@ import * as amountModule from "../src/utils/amount";
 import * as priceService from "../src/utils/price-service";
 import { __test_clearPriceServiceCache } from "../src/utils/price-service";
 import type { ParseAmountResult } from "../src/types";
+import { asRead } from "./helpers/as-read";
 import { createWalletStub, resetTokenManagerState } from "./helpers/fixtures";
 
 const priceLookup = (price: number) => ({
@@ -318,6 +319,17 @@ describe("parseAmount USD conversion failures", () => {
   });
 });
 
+test("an amount of a token called ERROR can be typed and shown", async () => {
+  const tm = makeManager();
+  await tm.addToken("ERROR_MINT", "ERROR", 6);
+
+  const result = await tm.parseAmount(["/tip", "5", "error"], 1, 1, "tip");
+
+  if (!result.success) throw new Error(`expected success, got ${result.error}`);
+  expect(result.data.tokenMint).toBe("ERROR_MINT");
+  expect(asRead(`✅ Tip of ${result.data.formattedAmount} sent`)).toBe("✅ Tip of 5 ERROR sent");
+});
+
 describe("formatParseAmountError", () => {
   const failed = (
     error: Failure["error"],
@@ -359,6 +371,17 @@ describe("formatParseAmountError", () => {
       formatParseAmountError(failed("unknown_token", { unknownToken: "<B>&" }), "fallback"),
     ).toBe("❌ Unknown token <code>&lt;B&gt;&amp;</code>");
     expect(formatParseAmountError(failed("unknown_token"), "fallback")).toBe("fallback");
+  });
+
+  test.each([
+    ["unknown_token", "❌ Unknown token <code>ERROR</code>"],
+    [
+      "unsupported_token",
+      "❌ <code>ERROR</code> is not supported yet. Contact an admin if you'd like it added.",
+    ],
+  ] as const)("names a typed token called ERROR for %s", (error, expected) => {
+    const text = formatParseAmountError(failed(error, { unknownToken: "ERROR" }), "fallback");
+    expect(asRead(text)).toBe(expected);
   });
 
   test("describes unsupported tokens with and without a name", () => {
