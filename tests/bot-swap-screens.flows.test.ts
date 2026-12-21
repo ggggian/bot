@@ -16,6 +16,7 @@ import {
   useBotHarness,
   wallet,
 } from "./helpers/bot-harness";
+import { asRead } from "./helpers/as-read";
 import { fake } from "./helpers/fakes";
 import * as priceService from "../src/utils/price-service";
 import { WSOL_MINT } from "../src/utils/constants";
@@ -342,6 +343,24 @@ describe("swapping to a token typed by the user", () => {
     resetCalls();
     await sendText("bonk", { userId: USER, replyTo: prompt });
     expect(lastText()).toContain("<b>To:</b> BONK");
+  });
+
+  test("an unknown token typed as error is named in both messages", async () => {
+    const prompt = await openPrompt();
+    resetCalls();
+
+    await sendText("error", { userId: USER, replyTo: prompt });
+
+    expect(texts().map(asRead)).toEqual([
+      [
+        "🔍 <b>Looking up token…</b>",
+        "",
+        "<b>Input:</b> error",
+        "",
+        "<i>This usually takes a few seconds.</i>",
+      ].join("\n"),
+      notFound("error"),
+    ]);
   });
 
   test("a found token opens its amounts, quotes its mint, and closes the prompt", async () => {

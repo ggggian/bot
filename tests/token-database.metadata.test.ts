@@ -31,3 +31,17 @@ test("TokenDatabase: known tokens CRUD", () => {
   const remaining = db.getAllKnownTokens();
   expect(remaining.map((t) => t.token_mint)).toEqual(["mintY"]);
 });
+
+test("a token called ERROR is found by its plain ticker and shown past the error guard", () => {
+  const db = TokenDatabase.getInstance();
+  const hidden = "E\u2060R\u2060R\u2060O\u2060R";
+  db.addKnownToken("saved-plain", "ERROR", 6);
+  expect(db.getKnownTokenByTicker("error")?.token_ticker).toBe(hidden);
+  expect(db.getKnownTokenByTicker(hidden)?.token_mint).toBe("saved-plain");
+  expect(db.getKnownTokenByMint("saved-plain")?.token_ticker).toBe(hidden);
+  expect(db.getAllKnownTokens().map((token) => token.token_ticker)).toEqual([hidden]);
+
+  db.removeKnownToken("saved-plain");
+  db.addKnownToken("saved-hidden", hidden, 6);
+  expect(db.getKnownTokenByTicker("ERROR")?.token_mint).toBe("saved-hidden");
+});

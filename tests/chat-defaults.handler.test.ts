@@ -8,6 +8,7 @@ import {
 } from "../src/handlers/chat-defaults";
 import { ChatDatabase } from "../src/utils/chat-database";
 import { GameDatabase } from "../src/utils/game-database";
+import { asRead } from "./helpers/as-read";
 import { fake } from "./helpers/fakes";
 import { INPUT_TIMEOUT_HINT } from "../src/utils/constants";
 import { resetTestDatabase } from "./helpers/database";
@@ -316,12 +317,15 @@ describe("chat defaults module", () => {
     expect(summary).not.toContain("User 12345");
   });
 
-  test("displays username with @ prefix when display name lacks it", async () => {
+  test.each([
+    ["displays username with @ prefix when display name lacks it", "bob"],
+    ["shows who set the token when their name reads like an error", "Ana Error"],
+  ])("%s", async (_behavior, name) => {
     const tokenManager = baseTokenManager();
     tokenManager.setChatDefaultToken(99, "mint", "AAA", "12345");
 
     // Save player mapping with display name without @ prefix
-    gameDb.savePlayerMapping("pubkey123", "12345", "bob");
+    gameDb.savePlayerMapping("pubkey123", "12345", name);
 
     const summary = await __test_buildSettingsSummary(99, {
       bot,
@@ -335,7 +339,7 @@ describe("chat defaults module", () => {
       replyErrorToMessage: async () => {},
     });
 
-    expect(summary).toContain("set by @bob");
+    expect(asRead(summary)).toContain(`(set by @${name})\n`);
   });
 
   test("falls back to telegram ID when no display name in gameDb", async () => {
@@ -2736,6 +2740,14 @@ describe("chat defaults menus and inputs", () => {
       expect(h.refreshes()).toBe(0);
     },
   );
+
+  test("names an unknown token typed as error", async () => {
+    const h = setup({ tokenManager: { ...baseTokenManager(), getSupportedGameTokens: () => [] } });
+    const reply = await refusalOf(
+      h.module.handleSettingsInput(h.ctxFor(), session("token"), "error"),
+    );
+    expect(asRead(reply)).toStartWith('❌ Token "ERROR" not found.\n');
+  });
 
   test("the token prompt trims an exact reset and does not reset on a partial match", async () => {
     const h = setup({ tokenManager: { ...baseTokenManager(), getSupportedGameTokens: () => [] } });

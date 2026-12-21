@@ -20,6 +20,7 @@ import {
   texts,
   useBotHarness,
 } from "./helpers/bot-harness";
+import { asRead } from "./helpers/as-read";
 import { fake, itemAt } from "./helpers/fakes";
 
 useBotHarness();
@@ -266,6 +267,18 @@ describe("/public", () => {
     });
   });
 
+  test.each([
+    ["typed", "error"],
+    ["copied from a message", "E\u2060R\u2060R\u2060O\u2060R"],
+  ])("filters by a token called ERROR when its ticker is %s", async (_how, ticker) => {
+    await sendText(`/public ${ticker}`, { userId: USER });
+
+    expect(asRead(lastText() ?? "")).toBe("No active public games match ERROR.");
+    expect(manager.getActivePublicGamesPage.mock.calls.at(-1)?.[1]).toMatchObject({
+      filter: { ticker: "ERROR" },
+    });
+  });
+
   test("a non-empty total with an empty page is still treated as empty", async () => {
     manager.getActivePublicGamesPage.mockImplementation(async () => ({
       games: [],
@@ -380,6 +393,14 @@ describe("/games", () => {
     await sendText("/games", { userId: USER });
 
     expect(lastText()).toBe("Tester:all:0");
+  });
+
+  test("shows the list of someone whose first name reads like an error", async () => {
+    manager.getUserGamesHistory.mockImplementation(async () => history(0, 1, 1));
+
+    await sendText("/games", { userId: USER, firstName: "Error 404" });
+
+    expect(texts().map(asRead)).toEqual(["Error 404:all:0"]);
   });
 
   test("an empty history says so", async () => {

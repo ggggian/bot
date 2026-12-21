@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { createExpiringCache } from "../../utils/expiring-cache";
+import { hideFromErrorGuard } from "../../utils/telegram-display";
 import type { FetchLike } from "../../types";
 import type { PairStats } from "./types";
 
@@ -58,6 +59,11 @@ function liquidityUsd(pair: z.infer<typeof pairSchema>): number {
   return toFiniteNumber(pair.liquidity?.usd) ?? 0;
 }
 
+const shownName = (value: string | undefined): string | null => {
+  const name = value?.trim();
+  return name ? hideFromErrorGuard(name) : null;
+};
+
 function mapPairStats(pair: z.infer<typeof pairSchema>, targetIsQuote: boolean): PairStats {
   const token = targetIsQuote ? pair.quoteToken : pair.baseToken;
   const counterToken = targetIsQuote ? pair.baseToken : pair.quoteToken;
@@ -73,9 +79,9 @@ function mapPairStats(pair: z.infer<typeof pairSchema>, targetIsQuote: boolean):
     priceChangeH24: targetIsQuote ? null : toFiniteNumber(pair.priceChange?.h24),
     url: pair.url?.trim() || null,
     dexId: pair.dexId?.trim() || null,
-    quoteSymbol: counterToken?.symbol?.trim() || null,
+    quoteSymbol: shownName(counterToken?.symbol),
     pairAddress: pair.pairAddress?.trim() || null,
-    tokenName: token?.name?.trim() || token?.symbol?.trim() || null,
+    tokenName: shownName(token?.name) ?? shownName(token?.symbol),
   };
 }
 

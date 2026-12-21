@@ -2,6 +2,7 @@ import { Connection, PublicKey } from "#solana";
 import { fetchJupiterTokenMetadata } from "./jupiter";
 import type { FetchLike } from "../types";
 import { deserializeMetadata } from "@metaplex-foundation/mpl-token-metadata";
+import { hideFromErrorGuard } from "./telegram-display";
 import { isMintDecimals } from "./token-decimals";
 
 export interface TokenMetadataResult {
@@ -57,7 +58,7 @@ async function tryMetaplexMetadata(
 
     if (symbol && symbol !== "UNKNOWN") {
       return {
-        symbol,
+        symbol: hideFromErrorGuard(symbol),
         name: name || symbol,
         decimals: await ensureDecimals(),
       };
@@ -136,7 +137,7 @@ export async function resolveTokenMetadata({
   const metadata = await fetchJupiterTokenMetadata(mintAddress, fetchImpl);
   if (metadata) {
     return {
-      symbol: metadata.symbol,
+      symbol: hideFromErrorGuard(metadata.symbol),
       name: metadata.name || metadata.symbol,
       decimals: await ensureDecimals(metadata.decimals),
     };

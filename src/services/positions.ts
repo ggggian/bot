@@ -13,6 +13,7 @@ import {
   getBuiltinTokenMetadataByTicker,
 } from "../utils/token-registry";
 import type { SwapStatRecord } from "../utils/transaction-history";
+import { hideFromErrorGuard } from "../utils/telegram-display";
 import { isMintDecimals } from "../utils/token-decimals";
 
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -558,7 +559,7 @@ export const POSITIONS_PAGE_SIZE = 3;
 
 export function formatPositionMessage(position: TokenPosition): string {
   const dexLink = `<a href="${buildDexScreenerTokenUrl(position.mint)}">📈</a>`;
-  const title = `📊 ${escapeHtml(position.ticker)} ${dexLink}`;
+  const title = `📊 ${escapeHtml(hideFromErrorGuard(position.ticker))} ${dexLink}`;
   const mark = position.priceUsd != null ? `$${formatRate(position.priceUsd)}` : "-";
   const avgEntry = position.avgEntryUsd != null ? `$${formatRate(position.avgEntryUsd)}` : "-";
   const valueUsd =

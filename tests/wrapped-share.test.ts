@@ -4,6 +4,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { verifyInitData } from "../src/bot/wrapped-auth";
+import { asRead } from "./helpers/as-read";
 import {
   loadWrappedShareKey,
   prepareWrappedCard,
@@ -172,6 +173,10 @@ test("private share bridge authenticates caller and Telegram independently, pins
   await send(shareRequest({ showName: false }));
   expect(messages[2]?.result.caption).not.toContain("pilot_user");
   expect(messages[2]?.result.caption).toContain("My Timba Wrapped 2026");
+  await send(shareRequest({ initData: signed({ id: 42, first_name: "Error 404" }) }));
+  expect(asRead(messages[3]?.result.caption)).toBe(
+    "<b>Error 404 · Timba Wrapped 2026</b>\n\n<i>Think you can beat me?</i>",
+  );
 
   const clock = spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 1));
   try {

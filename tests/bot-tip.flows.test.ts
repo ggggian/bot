@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { asRead } from "./helpers/as-read";
 import { fake } from "./helpers/fakes";
 import { Keypair } from "#solana";
 import {
@@ -762,6 +763,24 @@ describe("the tip confirmation", () => {
       parse_mode: "HTML",
       link_preview_options: { is_disabled: false },
     });
+  });
+
+  test.each([
+    ["@username", { first_name: "Target", username: "error" }, "@error"],
+    ["first name", { first_name: "Error 404" }, "Error 404"],
+  ])("a recipient's %s that reads like an error changes no message", async (_field, who, name) => {
+    await onMainnet(() =>
+      tip("/tip 2", {
+        from: { id: SENDER, is_bot: false, first_name: "Exception" },
+        replyFrom: { id: TARGET, is_bot: false, ...who },
+      }),
+    );
+
+    expect(texts().map(asRead)).toEqual([
+      `⏳ Tip of 2 SOL ($300) to ${name}…`,
+      `✅ Tip of 2 SOL ($300) to ${name} sent`,
+      `💸 <a href="tg://user?id=${SENDER}">Exception</a> sent you <b>2 SOL ($300)</b>.`,
+    ]);
   });
 
   test("a recipient who cannot get the message is logged, and the tip still counts", async () => {

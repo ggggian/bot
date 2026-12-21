@@ -1,3 +1,5 @@
+import { hideFromErrorGuard } from "./telegram-display";
+
 const MAX_TOKEN_SYMBOL_GRAPHEMES = 10;
 
 export function abbreviateMint(mint?: string): string {
@@ -20,8 +22,11 @@ export function sanitizeTokenSymbol(symbol: unknown, mint?: string): string {
     new Intl.Segmenter("en").segment(normalized),
     ({ segment }) => segment,
   );
-  if (graphemes.length <= MAX_TOKEN_SYMBOL_GRAPHEMES) return normalized;
-  return `${graphemes.slice(0, MAX_TOKEN_SYMBOL_GRAPHEMES - 1).join("")}…`;
+  return hideFromErrorGuard(
+    graphemes.length <= MAX_TOKEN_SYMBOL_GRAPHEMES
+      ? normalized
+      : `${graphemes.slice(0, MAX_TOKEN_SYMBOL_GRAPHEMES - 1).join("")}…`,
+  );
 }
 
 export function truncateTokenDisplay(value: unknown, maxGraphemes = 64): string {

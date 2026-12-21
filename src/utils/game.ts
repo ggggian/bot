@@ -95,6 +95,7 @@ import {
 import {
   sanitizeTelegramDisplayName,
   sanitizeTelegramDisplayNameWithoutMention,
+  withoutWordJoiners,
 } from "./telegram-display";
 import { getUsdPrice, rememberPriceLookup, type CachedPriceLookup } from "./price-service";
 import { NetworkDetector } from "./network-detector";
@@ -6951,7 +6952,7 @@ export class GameManager {
     // Every listed game has a ticker: the token symbol or the default ticker.
     if (
       filter.ticker &&
-      entry.gameData.token_ticker.toUpperCase() !== filter.ticker.toUpperCase()
+      withoutWordJoiners(entry.gameData.token_ticker).toUpperCase() !== filter.ticker.toUpperCase()
     ) {
       return false;
     }

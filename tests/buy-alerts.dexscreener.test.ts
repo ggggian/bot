@@ -1,5 +1,7 @@
 import { expect, mock, setSystemTime, spyOn, test } from "bun:test";
+import { asRead } from "./helpers/as-read";
 import type { FetchLike } from "../src/types";
+import { formatBuyAlertMessage } from "../src/services/buy-alerts/formatter";
 import {
   fetchDexScreenerPairStats,
   fetchDexScreenerPoolStats,
@@ -330,4 +332,37 @@ test("fetchDexScreenerPoolStats falls back to the stale lookup, or none, when th
   } finally {
     setSystemTime();
   }
+});
+
+test.each([
+  ["Error Coin", "404", "Error Coin"],
+  [undefined, "ERROR", "ERROR"],
+])("a buy alert names the token with name %p and symbol %p", (name, symbol, shown) => {
+  const pair = selectSolanaPair(
+    [
+      {
+        ...wirePair,
+        baseToken: { address: "mint", name, symbol },
+        quoteToken: { address: "quote", symbol: "ERROR" },
+      },
+    ],
+    "mint",
+  );
+  const text = asRead(
+    formatBuyAlertMessage({
+      event: {
+        signature: "sig",
+        mint: "mint",
+        trader: "Trader",
+        solAmount: 1,
+        tokenAmount: 10,
+        dex: "raydium",
+      },
+      ticker: "TOK",
+      pair,
+    }),
+  );
+
+  expect(text).toStartWith(`<b>💰 BUY - ${shown}</b>\n`);
+  expect(text).toMatch(/^DEX: .* ERROR$/m);
 });

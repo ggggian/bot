@@ -4,6 +4,7 @@ import { test, expect, spyOn } from "bun:test";
 import { type Context, InputFile } from "grammy";
 import { wrappedLaunch } from "../src/bot/wrapped-launch";
 import { GameDatabase } from "../src/utils/game-database";
+import { asRead } from "./helpers/as-read";
 
 function fixture() {
   const sent: number[] = [];
@@ -121,6 +122,7 @@ function fixture() {
       active = false;
     },
     rename: () => (title = "Changed"),
+    renameTo: (name: string) => (title = name),
     cancel: () => (button = cancelButton),
     denyAccess: () => (inaccessible = true),
     fail: () => (fail = true),
@@ -208,6 +210,20 @@ test("only the initiating bot admin can confirm and SQLite prevents repeat annou
   await next.handler.confirm(next.ctx);
   expect(next.sent).toEqual([]);
   expect(next.edits[0]).toContain("Already submitted");
+});
+
+test("the admin sees which group they publish to when its title reads like an error", async () => {
+  const f = fixture();
+  f.group(-640);
+  f.renameTo("Trial & Error");
+  await f.handler.preview(f.ctx);
+  await f.handler.confirm(f.ctx);
+  expect(asRead(f.replies[1]!)).toBe(
+    "Publish once to Trial & Error (-640)? No private invitations will be sent. This preview expires in 5 minutes.",
+  );
+  expect(f.edits.map(asRead)).toEqual([
+    "Published to Trial & Error. No private invitations were sent.",
+  ]);
 });
 
 test("cancel, revoked privileges, changed group and public command cannot post", async () => {

@@ -14,6 +14,7 @@ import { parseDecimalAmount } from "./amount";
 import { escapeHtml } from "./format-amount";
 import { createSingleton } from "./singleton";
 import { getUsdPrice, type CachedPriceLookup } from "./price-service";
+import { hideFromErrorGuard } from "./telegram-display";
 import { sanitizeTokenSymbol } from "./token-display";
 import { contractCapabilities } from "./contract-idl";
 
@@ -1061,6 +1062,9 @@ export function formatParseAmountError(
   result: Exclude<ParseAmountResult, { success: true }>,
   fallbackMessage: string,
 ): string {
+  // People can type a token called "error".
+  const unknownToken =
+    result.unknownToken && `<code>${escapeHtml(hideFromErrorGuard(result.unknownToken))}</code>`;
   switch (result.error) {
     case "invalid_amount": {
       if (result.reason === "fiat_pricing_unavailable") {
@@ -1074,17 +1078,12 @@ export function formatParseAmountError(
     case "amount_too_large":
       return "Amount is too large; please use a smaller value.";
     case "unknown_token":
-      return result.unknownToken
-        ? `❌ Unknown token <code>${escapeHtml(result.unknownToken)}</code>`
-        : fallbackMessage;
+      return unknownToken ? `❌ Unknown token ${unknownToken}` : fallbackMessage;
     case "unsupported_token": {
       if (result.reason === "fiat_pricing_unavailable") {
         return "❌ USD pricing is unavailable for this token. Please specify the token amount instead.";
       }
-      const tokenLabel = result.unknownToken
-        ? `<code>${escapeHtml(result.unknownToken)}</code>`
-        : "This token";
-      return `❌ ${tokenLabel} is not supported yet. Contact an admin if you'd like it added.`;
+      return `❌ ${unknownToken || "This token"} is not supported yet. Contact an admin if you'd like it added.`;
     }
     default:
       return fallbackMessage;

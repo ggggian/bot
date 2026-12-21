@@ -1,5 +1,6 @@
 import { randomInt, randomUUID } from "node:crypto";
 import type { Context, InputFile } from "grammy";
+import { sanitizeTelegramDisplayName } from "../utils/telegram-display";
 
 export const groupCaption = [
   "<b>Timba Wrapped 2026</b>",
@@ -92,7 +93,7 @@ export function wrappedLaunch(options: Options) {
     try {
       await ctx.reply(
         "Publish once to " +
-          chat.title +
+          sanitizeTelegramDisplayName(chat.title) +
           " (" +
           group +
           ")? No private invitations will be sent. This preview expires in 5 minutes.",
@@ -161,7 +162,11 @@ export function wrappedLaunch(options: Options) {
       );
       return;
     }
-    await ctx.editMessageText("Published to " + p.title + ". No private invitations were sent.");
+    await ctx.editMessageText(
+      "Published to " +
+        sanitizeTelegramDisplayName(p.title) +
+        ". No private invitations were sent.",
+    );
   }
   return { preview, selected, confirm };
 }

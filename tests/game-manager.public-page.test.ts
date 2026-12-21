@@ -276,6 +276,22 @@ describe("GameManager.getActivePublicGamesPage", () => {
     expect(both.map((game) => game.gameAddress)).toEqual([other.publicKey.toBase58()]);
   });
 
+  test("finds the games of a token called ERROR by its typed ticker", async () => {
+    const game = await makeGame();
+    const manager = createManager(
+      { account: { game: { all: vi.fn(async () => [game]) } } },
+      { getTokenMetadata: vi.fn(async () => ({ symbol: "E\u2060R\u2060R\u2060O\u2060R" })) },
+    );
+    stubFormatting(manager);
+
+    const { games } = await manager.getActivePublicGamesPage({} as any, {
+      page: 0,
+      pageSize: 5,
+      filter: { ticker: "ERROR" },
+    });
+    expect(games.map(({ gameAddress }) => gameAddress)).toEqual([game.publicKey.toBase58()]);
+  });
+
   test("returns an empty page when nothing matches", async () => {
     const manager = createManager(
       { account: { game: { all: vi.fn(async () => []) } } },

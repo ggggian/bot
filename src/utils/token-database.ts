@@ -1,5 +1,12 @@
 import type { KnownToken } from "../types";
 import { BaseDatabase, initializeDatabaseSingleton } from "./base-database";
+import { hideFromErrorGuard, withoutWordJoiners } from "./telegram-display";
+
+/** The table keeps the plain ticker, so a typed one finds it. */
+const toKnownToken = (row: KnownToken): KnownToken => ({
+  ...row,
+  token_ticker: hideFromErrorGuard(row.token_ticker),
+});
 
 /**
  * Database service for storing token-related data
@@ -48,7 +55,7 @@ export class TokenDatabase extends BaseDatabase {
         added_at,
         token_program_id
       ) VALUES (?, ?, ?, ?, ?)`,
-      [tokenMint, tokenTicker, decimals, Date.now(), tokenProgramId ?? null],
+      [tokenMint, withoutWordJoiners(tokenTicker), decimals, Date.now(), tokenProgramId ?? null],
       "adding known token",
     );
   }
@@ -83,19 +90,21 @@ export class TokenDatabase extends BaseDatabase {
   }
 
   public getKnownTokenByTicker(ticker: string): KnownToken | null {
-    return this.get<KnownToken>(
+    const row = this.get<KnownToken>(
       "SELECT * FROM known_tokens WHERE UPPER(token_ticker) = UPPER(?)",
-      [ticker],
+      [withoutWordJoiners(ticker)],
       "getting known token by ticker",
     );
+    return row && toKnownToken(row);
   }
 
   public getKnownTokenByMint(tokenMint: string): KnownToken | null {
-    return this.get<KnownToken>(
+    const row = this.get<KnownToken>(
       "SELECT * FROM known_tokens WHERE token_mint = ?",
       [tokenMint],
       "getting known token by mint",
     );
+    return row && toKnownToken(row);
   }
 
   public getAllKnownTokens(): KnownToken[] {
@@ -103,7 +112,7 @@ export class TokenDatabase extends BaseDatabase {
       "SELECT * FROM known_tokens ORDER BY token_ticker",
       undefined,
       "getting all known tokens",
-    );
+    ).map(toKnownToken);
   }
 
   public removeKnownToken(tokenMint: string): void {

@@ -83,6 +83,19 @@ describe("resolveTokenMetadata", () => {
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
+  test.each([
+    ["Metaplex", metaplexAccount("ERROR", "Error"), []],
+    ["Jupiter", null, [{ id: MINT, symbol: "ERROR", name: "Error", decimals: 6 }]],
+  ] as const)("hides the symbol ERROR from %s", async (_label, account, entries) => {
+    const { symbol } = await resolveTokenMetadata({
+      connection: connectionWith(account) as any,
+      mintAddress: MINT,
+      fetch: jupiterFetch([...entries]),
+    });
+
+    expect(symbol).toBe("E\u2060R\u2060R\u2060O\u2060R");
+  });
+
   test("ignores an UNKNOWN Metaplex symbol and falls back to Jupiter", async () => {
     const fetch = jupiterFetch([{ id: MINT, symbol: "USDC", name: "", decimals: 6 }]);
 
