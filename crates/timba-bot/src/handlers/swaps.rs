@@ -1,0 +1,107 @@
+//! Swaps between tokens, through Jupiter. The files follow the way of a swap: [`menus`] ask what to
+//! swap, [`quote`] finds the price, [`execute`] runs a confirmed swap with the transaction of an
+//! [`offer`].
+
+mod alert;
+mod draft;
+mod execute;
+mod jupiter;
+mod menus;
+mod offer;
+mod problem;
+mod quote;
+mod rate;
+mod side;
+mod sponsor;
+mod stats;
+mod sweep;
+#[cfg(test)]
+pub mod testing;
+mod texts;
+mod top_up;
+
+pub use execute::recover;
+pub use side::Side;
+pub use stats::stats;
+pub use sweep::{sweep_everything, sweep_fees};
+pub use top_up::{top_up, TopUp};
+
+use crate::cache::Cache;
+use crate::prompts::{Filling, Prompt, PromptKind};
+use crate::telegram::timed::Timed;
+use crate::telegram::Ctx;
+use crate::tokens::Token;
+use jupiter::{Terms, Trade};
+use offer::Offer;
+use quote::{Ask, Quote};
+
+/// The most prices to remember.
+const KEPT_OFFERS: usize = 1_000;
+
+pub struct State {
+    /// The tokens behind the IDs in buttons.
+    picked: Timed<String, Token>,
+    /// Quotes that wait for the user. The button of one is claimed once.
+    quotes: Timed<String, Quote>,
+    /// Swaps without a price, because Jupiter did not answer.
+    retries: Timed<String, Ask>,
+    offers: Cache<(Trade, Terms), Offer>,
+    running: execute::Running,
+    failures: sponsor::Failures,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            picked: Timed::default(),
+            quotes: Timed::default(),
+            retries: Timed::default(),
+            offers: Cache::new(KEPT_OFFERS),
+            running: execute::Running::default(),
+            failures: sponsor::Failures::default(),
+        }
+    }
+}
+
+pub async fn show_menu(ctx: &Ctx) -> anyhow::Result<()> {
+    menus::show_sources(ctx).await
+}
+
+pub async fn choose_from(ctx: &Ctx, from: &str) -> anyhow::Result<()> {
+    menus::show_targets(ctx, from).await
+}
+
+pub async fn choose_to(ctx: &Ctx, from: &str, to: &str) -> anyhow::Result<()> {
+    menus::choose_target(ctx, from, to).await
+}
+
+pub async fn choose_amount(ctx: &Ctx, from: &str, to: &str, amount: &str) -> anyhow::Result<()> {
+    menus::choose_amount(ctx, from, to, amount).await
+}
+
+pub async fn confirm(ctx: &Ctx, id: &str) -> anyhow::Result<()> {
+    execute::confirm(ctx, id).await
+}
+
+/// Asks for a price again after Jupiter did not answer.
+pub async fn retry(ctx: &Ctx, id: &str) -> anyhow::Result<()> {
+    menus::retry(ctx, id).await
+}
+
+/// Opens the swap in private for a token from a buy alert.
+pub async fn open_from_alert(ctx: &Ctx, mint: &str) -> anyhow::Result<()> {
+    alert::open(ctx, mint).await;
+    Ok(())
+}
+
+/// A reply to a prompt for a token or an amount. The prompt closes after `Ok`.
+pub async fn fill_prompt(ctx: &Ctx, prompt: &Prompt, filling: &Filling, text: &str) -> anyhow::Result<()> {
+    let ctx = &ctx.while_wanted(filling.current_check());
+    if let PromptKind::SwapToken { from } = &prompt.kind {
+        menus::use_token(ctx, prompt, from, text).await?;
+    }
+    if let PromptKind::SwapAmount { from, to } = &prompt.kind {
+        menus::use_amount(ctx, prompt, from, to, text).await?;
+    }
+    Ok(())
+}

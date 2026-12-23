@@ -6,7 +6,7 @@ This guide covers only the Bot service. Cross-project production operations and 
 
 Copy `.env.example` to `.env` and set the production values. For the shared rootless Podman network, use `ORACLE_API_URL=http://oracle:3001`; the Oracle port is not published on the VPS host.
 
-`SOLANA_NETWORK` accepts a JSON array or comma-separated RPC list and fails over in order.
+`SOLANA_NETWORK` is a comma-separated list of RPC endpoints, and the bot fails over in order. A JSON array also works, without quotes around it.
 
 Set `CONTRACT_VERSION=0.2.0` before the program upgrade. Change it to `0.3.0` only during the coordinated migration; both versions use the same program address.
 
@@ -25,14 +25,20 @@ If `~/timba/bot/games.sqlite` exists and `~/timba/bot/data/games.sqlite` does no
 The production checkout is expected at `~/timba/bot`. Install the Oracle service first, then:
 
 ```bash
+# The images are private. The default place of a login is deleted at a reboot.
+podman login ghcr.io --authfile ~/.config/containers/auth.json
 mkdir -p ~/.config/containers/systemd
 install -d -m 700 ~/timba/bot/data
 cp deploy/quadlet/timba-bot.container ~/.config/containers/systemd/
+podman pull ghcr.io/timbagame/bot:main
+podman image inspect ghcr.io/timbagame/bot:main --format '{{index .Labels "org.opencontainers.image.revision"}}'
 systemctl --user daemon-reload
 systemctl --user start timba-bot.service
 systemctl --user enable --now podman-auto-update.timer
 loginctl enable-linger "$USER"
 ```
+
+A start uses the image that is already on the host, also an old one. So pull first, and check that the printed revision is the commit that you want. The same steps change an installed Quadlet to another tag, with `restart` in place of `start`.
 
 The Quadlet uses `AutoUpdate=registry`. Inspect updates and logs with:
 
@@ -52,7 +58,23 @@ Do not use `sudo` for rootless Podman. If the checkout path changes, update the 
 
 For coordinated deployment order, privileged chain commands, upgrades, and incident procedures, use `operations/DEPLOYMENT.md` and the relevant Operations runbook.
 
-Bot-specific database and wallet maintenance runs inside the container with `podman exec bot bun scripts/service-admin.ts <command>`. The image has no shell, so package scripts such as `bun run service-admin` don't work there. Contract configuration does not belong to the Bot service.
+Bot-specific database and wallet maintenance runs inside the container with `podman exec bot timba-bot <command>`, and `podman exec bot timba-bot --help` lists the commands. The image has no shell. Contract configuration does not belong to the Bot service.
+
+## Going back to an earlier image
+
+The registry keeps the image of every build. The [package page](https://github.com/orgs/timbagame/packages/container/package/bot) lists their digests and dates for members. To go back, write a digest in the installed Quadlet, pull it, check its revision and restart the service. Keep the current database files: a backup is older than the payments after it.
+
+```bash
+# Image=ghcr.io/timbagame/bot@sha256:<digest>
+podman pull ghcr.io/timbagame/bot@sha256:<digest>
+podman image inspect ghcr.io/timbagame/bot@sha256:<digest> --format '{{index .Labels "org.opencontainers.image.revision"}}'
+systemctl --user daemon-reload
+systemctl --user restart timba-bot.service
+```
+
+The first images of the tag `main`, up to December 2026, are the earlier TypeScript bot. They do not fit this Quadlet, because they have no `timba-bot healthcheck`.
+
+A digest gets no updates. Change it back to `ghcr.io/timbagame/bot:main` once the problem is fixed, and pull that first.
 
 ## Databases
 

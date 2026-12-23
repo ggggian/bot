@@ -1,8 +1,9 @@
 node_modules
 coverage
-idl
+target
 bun.lock
 *.sqlite
 *.db
 admin-keypair.json
 secrets
+crates/**/fixtures/**/*.json

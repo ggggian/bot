@@ -1,0 +1,42 @@
+//! Everything around the games: deposits, faucets, reports and chat settings.
+
+mod buy_alerts;
+mod deposits;
+mod faucets;
+mod finance;
+mod people;
+mod settings;
+mod status;
+
+use timba_runtime::warn;
+
+pub use buy_alerts::{announce_swap, follow_buys};
+pub use deposits::{
+    abandon_deposit, ask_lightning_amount, choose_lightning_amount, deposit_amount, follow_deposits, lightning_order,
+    open_deposits, show_deposit_menu, show_lightning_deposit, show_solana_deposit,
+};
+pub use faucets::{cancel_faucet, claim_faucet, expire_faucets, faucet};
+pub use finance::{fill_finance_history, finance, show_finance};
+pub use people::{migrate_chat, remember_username, reserve_wrapped_post, wrapped_identity};
+pub use settings::{change_setting, settings, settings_press};
+pub use status::{oracle, status};
+
+use crate::telegram::{Ctx, MessageRef};
+
+#[derive(Default)]
+pub struct State {
+    buy_alerts: buy_alerts::State,
+    deposits: deposits::State,
+    faucets: faucets::State,
+    finance: finance::State,
+    people: people::State,
+    status: status::State,
+}
+
+/// Stops updating the deposit shown in this message, because another menu replaces it.
+pub fn detach_deposit(ctx: &Ctx, owner: u64, at: MessageRef) {
+    let Some(journal) = &ctx.app.stores.lightning else { return };
+    if let Err(error) = journal.detach_message(owner, at.message_id) {
+        warn!("Could not leave the message of a deposit: {error}");
+    }
+}

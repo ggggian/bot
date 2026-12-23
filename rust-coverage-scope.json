@@ -1,0 +1,6 @@
+{
+  "exclude": ["crates/parity/src/*"],
+  "exclusionReasons": {
+    "crates/parity/src/*": "The tool that plays the scenarios. It runs in its own tests and is not in the image."
+  }
+}
