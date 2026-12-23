@@ -37,7 +37,7 @@ pub struct Progress {
     /// user presses something in the menu, the end comes in a new message.
     pub unclear: bool,
     /// The user may not have read yet that nobody knows the result.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untold: bool,
     /// Set before the user sees it.
     pub ending: Option<Ending>,
@@ -178,7 +178,8 @@ impl Payments {
         Ok(())
     }
 
-    /// Gives back a claim, when nothing was shown or paid.
+    /// Forgets a claim, so that a test can use its action again.
+    #[cfg(test)]
     pub fn release(&self, action: &str) -> Result<()> {
         self.0.run("DELETE FROM wallet_payments WHERE action = ?", [action])?;
         Ok(())
@@ -252,7 +253,7 @@ mod tests {
         let tip = Tip { from: 7, to: 8, notice: "a tip".into(), details: None };
         payments.claim("a", &Progress { tip: Some(tip.clone()), ..Progress::default() }, 1).unwrap();
         let file = Connection::open(directory.path().join("transaction-history.sqlite")).unwrap();
-        let sql = "UPDATE wallet_payments SET progress = json_remove(progress, '$.tip.details', '$.untold')";
+        let sql = "UPDATE wallet_payments SET progress = json_remove(progress, '$.tip.details')";
         file.execute_batch(sql).unwrap();
         let stored: String = file.query_row("SELECT progress FROM wallet_payments", [], |row| row.get(0)).unwrap();
         assert!(stored.contains("a tip") && !stored.contains("details") && !stored.contains("untold"), "{stored}");

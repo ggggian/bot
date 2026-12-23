@@ -187,7 +187,8 @@ pub(super) async fn run(ctx: &Ctx, order: Order) -> anyhow::Result<Answer> {
                     progress.ending = Some(Ending { paid: false, text: NOT_SENT.into() });
                     payments.save(&order.action, &progress)?;
                 } else {
-                    payments.release(&order.action)?;
+                    // The answer to the error is the end, also when this command comes again.
+                    payments.finish(&order.action)?;
                 }
                 return Err(error.into());
             }
@@ -573,9 +574,10 @@ mod tests {
         test.tg.refuse("sendMessage", 403, "Forbidden: bot was blocked by the user");
         let ctx = test.message("/pay", false);
         assert!(run(&ctx, order(&test)).await.is_err());
+        assert!(claim(&test).finished);
+        // The user reads that nothing was paid, so the same command never pays.
+        assert!(matches!(run(&ctx, order(&test)).await.unwrap(), Answer::Elsewhere));
         assert!(test.chain.sent().is_empty());
-        assert_eq!(test.app.stores.payments.get(ACTION).unwrap(), None);
-        assert!(matches!(run(&ctx, order(&test)).await.unwrap(), Answer::Paid));
     }
 
     /// A payment in a menu whose first edit gets these answers. Returns the press on the menu.
