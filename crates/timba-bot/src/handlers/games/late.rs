@@ -4,7 +4,6 @@
 //! The database knows which chats miss the last state of a game, so a restart loses nothing.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures::{stream, StreamExt};
 use timba_protocol::Address;
