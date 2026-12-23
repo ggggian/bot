@@ -208,9 +208,11 @@ fn profit_text((ratio, dollars): (f64, f64)) -> String {
 async fn prices(app: &App, user: u64, mints: &[Address]) -> HashMap<Address, Quote> {
     let kept = &app.states.wallet.position_prices;
     let mut prices = kept.get(&user).unwrap_or_default();
+    // Below, one missing price keeps all the others for longer.
+    prices.retain(|_, quote| quote.asked_at.elapsed() < PRICE_LIFE);
     let missing: Vec<Address> = mints.iter().filter(|mint| !prices.contains_key(mint)).copied().collect();
     if !missing.is_empty() {
-        prices.extend(app.prices.refresh(&missing).await);
+        prices.extend(app.prices.shown(&missing).await);
         kept.put(user, prices.clone(), PRICE_LIFE);
     }
     prices
@@ -356,6 +358,21 @@ mod tests {
         tokio::time::advance(ANSWER).await;
         press(&test, "wallet_pos_0").await;
         assert_eq!(asked(&test), 3);
+        press(&test, "wallet_pos_r_0").await;
+        assert_eq!(asked(&test), 3, "the price is only some seconds old");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_token_without_a_price_does_not_keep_the_other_prices() {
+        let test = test_app();
+        let shown = || async { prices(&test.app, 1, &[TIMBA, unnamed(8)]).await[&TIMBA].usd };
+        price(&test, &[(TIMBA, 1.5)]);
+        assert_eq!(shown().await, 1.5);
+        price(&test, &[(TIMBA, 1.0)]);
+        tokio::time::advance(PRICE_LIFE - Duration::from_millis(1)).await;
+        assert_eq!(shown().await, 1.5);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(shown().await, 1.0);
     }
 
     #[tokio::test]
