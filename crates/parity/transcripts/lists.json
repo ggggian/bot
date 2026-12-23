@@ -1809,6 +1809,7 @@
         }
       ],
       "late_game_messages": [],
+      "moved_chats": [],
       "pending_game_creations": [],
       "player_mappings": [
         { "public_key": "{beto's wallet}", "telegram_id": "700000002", "display_name": "@beto_parity" },

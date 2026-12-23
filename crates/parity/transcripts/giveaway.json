@@ -785,6 +785,7 @@
         }
       ],
       "late_game_messages": [],
+      "moved_chats": [],
       "pending_game_creations": [],
       "player_mappings": [
         { "public_key": "{caro's wallet}", "telegram_id": "700000003", "display_name": "Caro" },

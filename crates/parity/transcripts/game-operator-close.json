@@ -605,6 +605,7 @@
         }
       ],
       "late_game_messages": [],
+      "moved_chats": [],
       "pending_game_creations": [],
       "player_mappings": [
         { "public_key": "{ana's wallet}", "telegram_id": "700000001", "display_name": "@ana_parity" },

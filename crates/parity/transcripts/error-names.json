@@ -108,7 +108,7 @@
         {
           "sendMessage": {
             "reply_parameters": { "message_id": 1 },
-            "text": "⏳ Tip of 0.1 SOL ($15) to E⁠r⁠r⁠o⁠r 5⁠0⁠0…"
+            "text": "⏳ Tip of 0.1 SOL ($15) to E⁠r⁠r⁠o⁠r 500…"
           }
         },
         {
@@ -116,7 +116,7 @@
             "link_preview_options": { "is_disabled": true },
             "message_id": 2,
             "parse_mode": "HTML",
-            "text": "✅ Tip of 0.1 SOL ($15) to E⁠r⁠r⁠o⁠r 5⁠0⁠0 sent"
+            "text": "✅ Tip of 0.1 SOL ($15) to E⁠r⁠r⁠o⁠r 500 sent"
           }
         }
       ],
@@ -163,7 +163,7 @@
         {
           "sendMessage": {
             "parse_mode": "HTML",
-            "text": "💸 <a href=\"tg://user?id=700000003\">E⁠r⁠r⁠o⁠r 5⁠0⁠0</a> sent you <b>5 E⁠R⁠R⁠O⁠R ($2.5)</b>."
+            "text": "💸 <a href=\"tg://user?id=700000003\">E⁠r⁠r⁠o⁠r 500</a> sent you <b>5 E⁠R⁠R⁠O⁠R ($2.5)</b>."
           }
         }
       ],
@@ -205,7 +205,7 @@
             },
             "reply_parameters": { "message_id": 5 },
             "text": [
-              "💸 <b>Tips</b> in this group: E⁠r⁠r⁠o⁠r 5⁠0⁠0 [30D]",
+              "💸 <b>Tips</b> in this group: E⁠r⁠r⁠o⁠r 500 [30D]",
               "📥 Received $15.00 • 📤 Sent $2.50",
               "────────",
               "All (2)",
@@ -228,10 +228,10 @@
               "",
               "<b>📤 Top senders</b>",
               "1. 🥇 <b>@⁠ana_parity</b> $15.00 • 1 tip",
-              "2. 🥈 <b>E⁠r⁠r⁠o⁠r 5⁠0⁠0</b> $2.50 • 1 tip",
+              "2. 🥈 <b>E⁠r⁠r⁠o⁠r 500</b> $2.50 • 1 tip",
               "",
               "<b>📥 Top receivers</b>",
-              "1. 🥇 <b>E⁠r⁠r⁠o⁠r 5⁠0⁠0</b> $15.00 • 1 tip",
+              "1. 🥇 <b>E⁠r⁠r⁠o⁠r 500</b> $15.00 • 1 tip",
               "2. 🥈 <b>@⁠ana_parity</b> $2.50 • 1 tip"
             ]
           }
@@ -323,10 +323,10 @@
           "sendVideo": {
             "caption": [
               "<b>🪙 Coinflip <a href=\"https://solscan.io/account/{game 1}\">🔎</a> • 2 E⁠R⁠R⁠O⁠R ($1)</b>",
-              "Creator: E⁠r⁠r⁠o⁠r 5⁠0⁠0 • 1/2 players",
+              "Creator: E⁠r⁠r⁠o⁠r 500 • 1/2 players",
               "Prize pool: 2 E⁠R⁠R⁠O⁠R ($1)",
               "",
-              "1. E⁠r⁠r⁠o⁠r 5⁠0⁠0",
+              "1. E⁠r⁠r⁠o⁠r 500",
               "",
               "Status: ▰▱ Needs 1 more player to start",
               "⏰ Expires in: 1h"
@@ -450,7 +450,7 @@
         {
           "sendMessage": {
             "parse_mode": "HTML",
-            "text": "🚰 You collected <b>1 E⁠R⁠R⁠O⁠R</b> from <b>E⁠r⁠r⁠o⁠r 5⁠0⁠0</b>."
+            "text": "🚰 You collected <b>1 E⁠R⁠R⁠O⁠R</b> from <b>E⁠r⁠r⁠o⁠r 500</b>."
           }
         }
       ],
@@ -597,7 +597,7 @@
           "is_sol": 0,
           "amount_per_claim": "1000000",
           "max_claims": 2,
-          "display_amount": "1 E⁠R⁠R⁠O⁠R",
+          "display_amount": "1 ERROR",
           "status": "active",
           "created_at": "{ms: step 9}",
           "expires_at": "{ms: step 9 +1d}"
@@ -652,7 +652,7 @@
           "chat_id": -1007000000001,
           "game_type": "coinflip",
           "token_mint": "{ERROR mint}",
-          "token_ticker": "E⁠R⁠R⁠O⁠R",
+          "token_ticker": "ERROR",
           "max_players": 2,
           "min_players": 2,
           "last_slot": "400000002",
@@ -667,6 +667,7 @@
         }
       ],
       "late_game_messages": [],
+      "moved_chats": [],
       "pending_game_creations": [],
       "player_mappings": [
         { "public_key": "{ana's wallet}", "telegram_id": "700000001", "display_name": "@ana_parity" },
@@ -795,10 +796,10 @@
                   "last_valid_block_height": 378000201
                 },
                 "at": "{ms: step 1}",
-                "receipt": "✅ Tip of 0.1 SOL ($15) to E⁠r⁠r⁠o⁠r 5⁠0⁠0 sent"
+                "receipt": "✅ Tip of 0.1 SOL ($15) to E⁠r⁠r⁠o⁠r 500 sent"
               },
               "unclear": false,
-              "ending": { "paid": true, "text": "✅ Tip of 0.1 SOL ($15) to E⁠r⁠r⁠o⁠r 5⁠0⁠0 sent" }
+              "ending": { "paid": true, "text": "✅ Tip of 0.1 SOL ($15) to E⁠r⁠r⁠o⁠r 500 sent" }
             }
           }
         },
@@ -813,7 +814,7 @@
               "tip": {
                 "from": 700000003,
                 "to": 700000001,
-                "notice": "💸 <a href=\"tg://user?id=700000003\">E⁠r⁠r⁠o⁠r 5⁠0⁠0</a> sent you <b>5 E⁠R⁠R⁠O⁠R ($2.5)</b>.",
+                "notice": "💸 <a href=\"tg://user?id=700000003\">E⁠r⁠r⁠o⁠r 500</a> sent you <b>5 E⁠R⁠R⁠O⁠R ($2.5)</b>.",
                 "details": {
                   "chat_id": -1007000000001,
                   "sender_name": "Error 500",

@@ -118,6 +118,7 @@
       "game_participants": [],
       "games": [],
       "late_game_messages": [],
+      "moved_chats": [],
       "pending_game_creations": [],
       "player_mappings": [],
       "username_mappings": [],
