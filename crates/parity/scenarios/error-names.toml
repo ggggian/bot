@@ -1,5 +1,6 @@
 title = "People and a token with names that look like a problem"
 covers = []
+contract = "0.3.0"
 
 steps = [
   { from = "ana", chat = "club", say = "/tip 0.1 SOL @[caro]", transactions = 1 },

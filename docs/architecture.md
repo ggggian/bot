@@ -69,6 +69,7 @@ The rules for the code, and the behavior that is easy to break. Users see the te
 - `store/`: a row with an unexpected value gives an error with its table and column. Lists for people skip and log it, lists of payments return it, and a single lookup or a sum of reserved money fails.
 - `store/`: amounts up to 2^63 stay exact.
 - `store/games`: the clean-up deletes only finished games older than 30 days, with their challenges and messages.
+- `store/games`: a tip keeps its chat, its amount and the names of both people for 30 days, for `/tips` and `/tipboard`. After that, only the signature, the time and the two Telegram IDs stay, which Wrapped counts.
 - `store/games`: saving a wallet without a name keeps the stored name.
 - `store/games`: the recent games of a player without a saved wallet include the games they joined.
 - `store/games`: player statistics follow the rules of the leaderboard, and their sums cannot overflow.
@@ -79,6 +80,7 @@ The rules for the code, and the behavior that is easy to break. Users see the te
 - `amounts`: a payment can be larger than 2^53 base units.
 - `setup`: suggested stakes have no more decimals than the token.
 - `game_text`: token names of a running swap cannot add HTML.
+- `telegram/guard`: a message that looks like a leaked error is replaced with a generic one. So a name, a title or a ticker such as "Error" goes through `harmless` or `name_html`, which put invisible characters between its letters. The stores keep the name as it is, and commands accept a ticker that somebody copied from a message.
 - `tokens`: an address is never read as a ticker, and a ticker prefers known and verified tokens.
 - `tokens`: when the default token of a chat is not readable, the command fails.
 - `tokens`: without the decimals from the chain there is no token.
@@ -200,6 +202,9 @@ The code is in `crates/timba-bot/src/handlers/wallet`.
 - "MAX" for a wrap keeps the network fees, the rent of a new token account and the minimum balance that the network requires.
 - Only the user who opened a wrap or an unwrap can confirm it.
 - The message that starts a forum topic is not a message that `/tip` or a prompt answers.
+- `/tips` in a group shows only the tips of that group, without links to the transactions, because these lead to the wallets of people. In a private chat it shows all tips with their links.
+- `/tips` and `/tipboard` show the names and the dollars from the moment of the tip. A tip without a price counts as $0, and the message says so.
+- `/tipboard` leaves out people who left the group, and says when Telegram did not tell about somebody.
 - Positions: the cost moves with a token-to-token swap also when the decimals of a token are no longer known.
 - The private key is only sent to the private chat of its owner. The bot first sends a message without the key, stores its place in the table `key_messages` of `transaction-history.sqlite`, and then edits the key into it. So it can delete every message with a key, also after a lost answer or a crash. It repeats the deletion while Telegram has a problem. A stop waits until the key was there for its minute and tries once, and the next start deletes what is left. When Telegram refuses it, for example because the user blocked the bot, each start tries it again for 30 days.
 

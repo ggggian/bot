@@ -16,7 +16,7 @@ steps = [
   { from = "ana", chat = "club", press = "data:tips_refresh:" },
   { from = "ana", chat = "club", say = "/tipboard" },
   { from = "ana", chat = "club", say = "/tip 1 USDC @[dino]", transactions = 1 },
-  { title = "tips of all groups, with pages", from = "ana", say = "/tips" },
+  { title = "tips of all groups, with links to the transactions", from = "ana", say = "/tips" },
   { title = "somebody without tips", from = "root", say = "/tips" },
   { from = "caro", chat = "club", say = "/tb" },
   { advance = "31d" },
