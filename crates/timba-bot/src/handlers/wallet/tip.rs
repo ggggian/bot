@@ -317,11 +317,15 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_value_without_an_end_is_not_shown() {
-        let test = test_app();
-        fund(&test, 3_000_000_000, &[]);
-        price(&test, &[(timba_protocol::address::WRAPPED_SOL_MINT, f64::MAX)]);
-        command(&answer_to(&test, &bob(), "2 SOL")).await.unwrap();
-        assert_eq!(said(&test), "⏳ Tip of 2 SOL to Bob <3…");
+    async fn a_value_that_no_number_can_hold_is_not_shown() {
+        // The dollars are infinite, or too few for a number above zero.
+        for (amount, usd) in [("2", f64::MAX), ("0.1", f64::from_bits(1))] {
+            let test = test_app();
+            fund(&test, 3_000_000_000, &[]);
+            price(&test, &[(timba_protocol::address::WRAPPED_SOL_MINT, usd)]);
+            command(&answer_to(&test, &bob(), &format!("{amount} SOL"))).await.unwrap();
+            assert_eq!(said(&test), format!("⏳ Tip of {amount} SOL to Bob <3…"));
+            assert_eq!(test.app.stores.games.tips_of("8", 0, None).unwrap()[0].usd, None);
+        }
     }
 }

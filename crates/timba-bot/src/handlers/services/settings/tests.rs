@@ -162,6 +162,10 @@ async fn a_token_and_an_admin_can_have_the_name_error() {
     settings(&test.message("/settings", true)).await.unwrap();
     let sent = &texts(&test, "sendMessage")[0];
     assert!(sent.contains(&format!("🪙 Token: {ERROR_SHOWN} (set by @{ERROR_SHOWN})\n")), "{sent}");
+    member(&test, "creator");
+    press(&test, "buy_alerts").await;
+    let shown = texts(&test, "editMessageText").pop().unwrap();
+    assert!(shown.contains(&format!("\nToken: {ERROR_SHOWN} (chat default)\n")), "{shown}");
 }
 
 #[tokio::test]
