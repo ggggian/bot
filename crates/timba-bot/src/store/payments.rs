@@ -36,6 +36,9 @@ pub struct Progress {
     /// The user read that nobody knows the result yet, or nobody knows what the menu shows. Once the
     /// user presses something in the menu, the end comes in a new message.
     pub unclear: bool,
+    /// The user may not have read yet that nobody knows the result.
+    #[serde(default)]
+    pub untold: bool,
     /// Set before the user sees it.
     pub ending: Option<Ending>,
 }
@@ -238,6 +241,7 @@ mod tests {
                 receipt: "done".into(),
             }),
             unclear: true,
+            untold: true,
             ending: Some(Ending { paid: true, text: "done".into() }),
         }
     }
@@ -248,10 +252,11 @@ mod tests {
         let tip = Tip { from: 7, to: 8, notice: "a tip".into(), details: None };
         payments.claim("a", &Progress { tip: Some(tip.clone()), ..Progress::default() }, 1).unwrap();
         let file = Connection::open(directory.path().join("transaction-history.sqlite")).unwrap();
-        file.execute_batch("UPDATE wallet_payments SET progress = json_remove(progress, '$.tip.details')").unwrap();
+        let sql = "UPDATE wallet_payments SET progress = json_remove(progress, '$.tip.details', '$.untold')";
+        file.execute_batch(sql).unwrap();
         let stored: String = file.query_row("SELECT progress FROM wallet_payments", [], |row| row.get(0)).unwrap();
-        assert!(stored.contains("a tip") && !stored.contains("details"), "{stored}");
-        assert_eq!(payments.get("a").unwrap().unwrap().progress.tip, Some(tip));
+        assert!(stored.contains("a tip") && !stored.contains("details") && !stored.contains("untold"), "{stored}");
+        assert_eq!(payments.get("a").unwrap().unwrap().progress, Progress { tip: Some(tip), ..Progress::default() });
     }
 
     #[test]

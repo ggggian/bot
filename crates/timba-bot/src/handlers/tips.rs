@@ -596,15 +596,16 @@ mod tests {
         for id in 1..=20 {
             save(&test, &worth(id, 100 + id, 100.0 - id as f64));
         }
-        // Four people in a row without an answer, one with, and five without.
-        for person in 1..=10 {
-            match person {
-                5 => answer_member(&test, 5, "left"),
+        // 16 people have no answer, but never more than 4 in a row. The people who got tips come next.
+        for person in 1..=20 {
+            match person % 5 {
+                0 => answer_member(&test, person, "left"),
                 _ => test.tg.refuse("getChatMember", 400, "Bad Request: CHAT_ADMIN_REQUIRED"),
             }
         }
+        (0..100).for_each(|_| test.tg.refuse("getChatMember", 400, "Bad Request: CHAT_ADMIN_REQUIRED"));
         assert_eq!(board(&test).await, format!("💸 <b>Group</b> Tips [30D]\n\n{UNCHECKED}"));
-        assert_eq!(asked(&test), (1..=10).collect::<Vec<_>>());
+        assert_eq!(asked(&test), (1..=20).chain(101..=105).collect::<Vec<_>>());
     }
 
     #[tokio::test(start_paused = true)]

@@ -29,6 +29,10 @@ const DIAGNOSTICS: &[&str] = &[
     r"(?i)\berror (?:sending|decoding|trying|reading|for url)\b|\b(?:dns|tls|client|connection|connect) error\b|\binvalid (?:peer )?certificate\b|\b(?:os error|rusqlite|sqlite)\b|\bat line \d+ column \d+\b|\bpanicked at\b|[?&]api[-_]?key=",
 ];
 
+/// The border of a word, as in the JavaScript rules that these patterns come from. With the letters
+/// of all languages, a text with one `é` takes hundreds of times longer.
+const WORD_BORDER: &str = r"(?-u:\b)";
+
 fn has_diagnostic_key(value: &Value, depth: usize) -> bool {
     if depth > 5 {
         return false;
@@ -57,10 +61,14 @@ fn without_usernames(text: &str) -> Cow<'_, str> {
     parts.fold(first, |kept, part| kept + &rest(part)).into()
 }
 
+fn diagnostics() -> impl Iterator<Item = String> {
+    DIAGNOSTICS.iter().map(|pattern| pattern.replace(r"\b", WORD_BORDER))
+}
+
 fn contains_raw_error_details(text: &str) -> bool {
     static PATTERNS: OnceLock<Option<RegexSet>> = OnceLock::new();
     let text = &without_usernames(text);
-    let patterns = PATTERNS.get_or_init(|| RegexSet::new(DIAGNOSTICS).ok());
+    let patterns = PATTERNS.get_or_init(|| RegexSet::new(diagnostics()).ok());
     // Without its patterns the guard cannot tell, so it lets nothing through.
     patterns.as_ref().is_none_or(|patterns| patterns.is_match(text))
         || serde_json::from_str(text).is_ok_and(|value| has_diagnostic_key(&value, 0))
@@ -130,8 +138,8 @@ mod tests {
             "Jupiter quote failed",
             "error sending something",
         ];
-        for (index, (pattern, sample)) in DIAGNOSTICS.iter().zip(samples).enumerate() {
-            assert!(regex::Regex::new(pattern).unwrap().is_match(sample), "pattern {index}");
+        for (index, (pattern, sample)) in diagnostics().zip(samples).enumerate() {
+            assert!(regex::Regex::new(&pattern).unwrap().is_match(sample), "pattern {index}");
             assert!(contains_raw_error_details(sample), "{sample}");
         }
         assert_eq!(DIAGNOSTICS.len(), samples.len());
@@ -146,6 +154,7 @@ mod tests {
             "database is locked (rusqlite)",
             "client error (Connect)",
             r#"{"a":[{"Stack":1}]}"#,
+            "Falló: éTypeError",
         ] {
             assert!(contains_raw_error_details(text), "{text}");
         }
@@ -180,7 +189,8 @@ mod tests {
         assert_eq!(harmless("Error 404"), "E\u{2060}r\u{2060}r\u{2060}o\u{2060}r 404", "people copy numbers");
         assert_eq!(harmless("too_big"), "t\u{2060}o\u{2060}o_b\u{2060}i\u{2060}g");
         assert_eq!(harmless("x/b.rs:1"), "x/b.r\u{2060}s:1");
-        for name in ["", "Ana", "Terror", "@error", "Error_x", "SOL", "status_1"] {
+        assert_eq!(harmless("ñError"), "ñ\u{2060}E\u{2060}r\u{2060}r\u{2060}o\u{2060}r");
+        for name in ["", "Ana", "Terror", "@error", "Error_x", "SOL", "status_1", "José", "Иван"] {
             assert_eq!(harmless(name), name);
         }
     }
@@ -239,6 +249,8 @@ mod tests {
         "?api-key=1",
         "{\"stack\":1}",
         "re\u{17f}ponse",
+        "éError",
+        "failedñ",
         // The name that somebody copied from a list, with one more letter that nobody sees.
         "@\u{2060}Error",
         "@\u{2060}\u{2060}Error",

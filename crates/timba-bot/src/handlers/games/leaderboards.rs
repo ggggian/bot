@@ -179,13 +179,14 @@ mod tests {
         let test = app_with_prices();
         name(&test, 1, "@alice");
         play(&test, 1, &(1..=20).collect::<Vec<_>>(), Some(1), DAY);
-        // One answer among the first 4 people, and none for the next 4. Then 7 in a row have none.
-        answer_member(&test, 1, "member", json!({}));
-        (0..100).for_each(|_| test.tg.refuse("getChatMember", 400, "Bad Request: CHAT_ADMIN_REQUIRED"));
+        // 15 people have no answer, but never more than 3 in a row.
+        for _ in 0..5 {
+            (0..3).for_each(|_| test.tg.refuse("getChatMember", 400, "Bad Request: CHAT_ADMIN_REQUIRED"));
+            answer_member(&test, 1, "left", json!({}));
+        }
         leaderboard(&test.message("/lb", true)).await.unwrap();
         assert!(sent(&test).ends_with(UNCHECKED), "{}", sent(&test));
-        let people = asked(&test);
-        assert_eq!((people[0], people.len()), (1, 8), "{people:?}");
+        assert_eq!(asked(&test).len(), 20);
     }
 
     #[tokio::test]
