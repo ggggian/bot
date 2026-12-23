@@ -140,8 +140,6 @@ mod tests {
         leaderboard(&test.message("/lb", true)).await.unwrap();
         assert!(sent(&test).contains("alice") && !sent(&test).contains("5tranger"), "{}", sent(&test));
         assert_eq!(asked(&test).len(), 2, "Telegram does not know the wallet");
-        let known = games.memberships(GROUP, &["5tranger".to_string()], 0).unwrap();
-        assert_eq!(known.get("5tranger"), Some(&false));
     }
 
     #[tokio::test]
@@ -166,7 +164,10 @@ mod tests {
     #[tokio::test]
     async fn the_leaderboard_stops_asking_when_telegram_says_nothing() {
         let test = app_with_prices();
-        play(&test, 1, &(1..=20).collect::<Vec<_>>(), Some(1), DAY);
+        let game = play(&test, 1, &(1..=20).collect::<Vec<_>>(), Some(1), DAY).to_base58();
+        // Nobody asks Telegram about a wallet, so it is no answer.
+        test.app.stores.games.save_player("0stranger", "0stranger", None).unwrap();
+        test.app.stores.games.save_participant(&game, "0stranger", "0stranger", None, true, DAY).unwrap();
         (0..100).for_each(|_| test.tg.refuse("getChatMember", 400, "Bad Request: CHAT_ADMIN_REQUIRED"));
         leaderboard(&test.message("/lb", true)).await.unwrap();
         assert!(sent(&test).ends_with(UNCHECKED), "{}", sent(&test));

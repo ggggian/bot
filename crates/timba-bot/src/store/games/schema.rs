@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS wrapped_tips (
     recipient TEXT NOT NULL,
     recorded_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS moved_chats (old_id INTEGER PRIMARY KEY, new_id INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS player_mappings (
     public_key TEXT PRIMARY KEY,
     telegram_id TEXT NOT NULL,

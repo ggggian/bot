@@ -73,14 +73,15 @@ pub(super) fn read_row(row: &Record) -> Result<impl Sized> {
 }
 
 impl Games {
-    /// Stores a confirmed tip once.
+    /// Stores a confirmed tip once, with the ID that its chat has now.
     pub fn record_tip(&self, signature: &str, tip: &Tip, now: i64) -> Result<()> {
         let Some(signature) = filled(signature) else { return Ok(()) };
         let details = tip.details.as_ref();
         self.0.run(
             "INSERT OR IGNORE INTO wrapped_tips (signature, sender, recipient, recorded_at, chat_id, sender_name,
                 recipient_name, amount, token_ticker, token_decimals, usd)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            VALUES (?1, ?2, ?3, ?4, COALESCE((SELECT new_id FROM moved_chats WHERE old_id = ?5), ?5), ?6, ?7, ?8, ?9, ?10,
+                ?11)",
             params![
                 signature,
                 tip.from.to_string(),

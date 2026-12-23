@@ -590,6 +590,24 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_answer_about_somebody_lets_the_board_go_on() {
+        let test = app();
+        (1..=20).for_each(|id| name(&test, id, &format!("P{id}")));
+        for id in 1..=20 {
+            save(&test, &worth(id, 100 + id, 100.0 - id as f64));
+        }
+        // Four people in a row without an answer, one with, and five without.
+        for person in 1..=10 {
+            match person {
+                5 => answer_member(&test, 5, "left"),
+                _ => test.tg.refuse("getChatMember", 400, "Bad Request: CHAT_ADMIN_REQUIRED"),
+            }
+        }
+        assert_eq!(board(&test).await, format!("💸 <b>Group</b> Tips [30D]\n\n{UNCHECKED}"));
+        assert_eq!(asked(&test), (1..=10).collect::<Vec<_>>());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_group_can_have_a_name_like_an_error() {
         let test = board_app();
         name(&test, 8, "Error 404");

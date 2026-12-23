@@ -3,21 +3,18 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use timba_runtime::warn;
+use timba_runtime::time::now_ms;
+use timba_runtime::{error, warn};
 
 use crate::app::App;
 use crate::handlers::evm;
 use crate::store::{Keep, Result};
-use crate::telegram::Ctx;
+use crate::telegram::{Ctx, TgError};
 use crate::wrapped::{Identity, Tips, YEAR_START};
 
+/// The username that this process stored for each user.
 #[derive(Default)]
-pub struct State {
-    /// The username that this process stored for each user.
-    usernames: Mutex<HashMap<u64, String>>,
-    /// The new ID of each chat that became a supergroup.
-    moved: Mutex<HashMap<i64, i64>>,
-}
+pub struct State(Mutex<HashMap<u64, String>>);
 
 /// Remembers the `@username` of a sender for commands that name them, or forgets the old ones
 /// when they have none now.
@@ -29,7 +26,7 @@ pub fn remember_username(ctx: &Ctx, user_id: u64, username: Option<&str>) {
 
 fn store_username(ctx: &Ctx, user_id: u64, username: Option<&str>) -> Result<()> {
     let games = &ctx.app.stores.games;
-    let mut stored = ctx.app.states.services.people.usernames.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut stored = ctx.app.states.services.people.0.lock().unwrap_or_else(PoisonError::into_inner);
     let id = user_id.to_string();
     let Some(username) = username else {
         stored.remove(&user_id);
@@ -48,7 +45,6 @@ fn store_username(ctx: &Ctx, user_id: u64, username: Option<&str>) -> Result<()>
 /// Moves everything stored for a chat to the ID it got when it became a supergroup. Repeating it
 /// changes nothing.
 pub fn migrate_chat(app: &App, old: i64, new: i64, now: i64, keep: Keep) -> anyhow::Result<()> {
-    app.states.services.people.moved.lock().unwrap_or_else(PoisonError::into_inner).insert(old, new);
     let stores = &app.stores;
     // Each store is a file of its own, so one that fails does not keep the others from moving.
     let moved = [
@@ -60,10 +56,14 @@ pub fn migrate_chat(app: &App, old: i64, new: i64, now: i64, keep: Keep) -> anyh
     Ok(moved.into_iter().collect::<Result<()>>()?)
 }
 
-/// The ID that a chat has now, for work that started before the chat moved.
-pub fn current_chat(app: &App, chat_id: i64) -> i64 {
-    let moved = app.states.services.people.moved.lock().unwrap_or_else(PoisonError::into_inner);
-    moved.get(&chat_id).copied().unwrap_or(chat_id)
+/// Takes the new ID of a chat from an error, also when the update about that is not here yet or came
+/// before the work on this message. The move can be long ago, so the settings of the new ID stay.
+pub fn learn_move(app: &App, chat_id: i64, error: &TgError) -> Option<i64> {
+    let TgError::Refused { migrate_to_chat_id: Some(new), .. } = error else { return None };
+    if let Err(error) = migrate_chat(app, chat_id, *new, now_ms(), Keep::New) {
+        error!("Could not move all of chat {chat_id} to {new}: {error:#}");
+    }
+    Some(*new)
 }
 
 /// What the bot knows about a player for Timba Wrapped, with their tips of the year until `cutoff`

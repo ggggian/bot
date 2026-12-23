@@ -114,6 +114,7 @@ pub(crate) fn layout() -> Layout {
         reader("late_game_messages", late::read_late_chat),
         reader("creating_messages", late::read_creating_message),
         reader("wrapped_tips", tips::read_row),
+        reader("moved_chats", |row| row.int::<i64>("new_id")),
     ];
     Layout { upgrade: |conn| schema::upgrade(conn, 0), readers }
 }
@@ -527,6 +528,12 @@ impl Games {
         })
     }
 
+    /// The ID that a chat has now, for work that started before the group became a supergroup.
+    pub fn current_chat(&self, chat_id: i64) -> Result<i64> {
+        let sql = "SELECT new_id FROM moved_chats WHERE old_id = ?";
+        Ok(self.0.one("moved_chats", sql, [chat_id], |row| row.int("new_id"))?.unwrap_or(chat_id))
+    }
+
     /// Moves the rows as they are.
     #[cfg(test)]
     pub fn move_chat(&self, old: i64, new: i64, now: i64) -> Result<()> {
@@ -591,6 +598,7 @@ fn move_chat(tx: &rusqlite::Connection, old: i64, new: i64, now: i64) -> Result<
     ] {
         run(tx, sql, [new, old])?;
     }
+    run(tx, "INSERT OR REPLACE INTO moved_chats (new_id, old_id) VALUES (?, ?)", [new, old])?;
     let sql = "UPDATE pending_game_creations SET chat_id = ?, updated_at = ? WHERE chat_id = ?";
     run(tx, sql, params![new, now, old]).map(drop)
 }

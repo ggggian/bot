@@ -284,7 +284,7 @@ async fn tell(app: &App, action: &str, progress: &Progress, ending: &Ending) {
         if let Err(error) = show(app, at, progress, &ending.text).await {
             warn!("Could not show the result of payment {action}: {error}");
             // The next search tries again, unless Telegram will never take it.
-            if !error.is_refused() {
+            if !error.is_refused() || services::learn_move(app, at.chat_id, &error).is_some() {
                 return;
             }
         }
@@ -308,6 +308,14 @@ async fn tell(app: &App, action: &str, progress: &Progress, ending: &Ending) {
 async fn show(app: &App, at: MessageRef, progress: &Progress, text: &str) -> Result<(), TgError> {
     let message = Outgoing::html(text).no_preview();
     let message = if progress.menu { message.keyboard(keyboards::back_to_wallet()) } else { message };
+    let chat_id = app.stores.games.current_chat(at.chat_id).unwrap_or_else(|error| {
+        warn!("Could not read whether chat {} moved: {error}", at.chat_id);
+        at.chat_id
+    });
+    if chat_id != at.chat_id {
+        // A supergroup numbers its messages anew, so the old number means another message there.
+        return app.tg.send(chat_id, message).await.map(drop);
+    }
     let is_replaced = progress.menu && progress.unclear && app.states.wallet.is_menu_used(&at);
     if !is_replaced {
         match app.tg.edit_menu(at, progress.menu, &message).await {
@@ -324,11 +332,7 @@ fn remember_tip(app: &App, tip: &Tip, sent: &Sent) -> bool {
     for address in [tip.from, tip.to].iter().filter_map(|user| app.wallet.address(*user).ok()) {
         app.wallet.forget(&address);
     }
-    let mut tip = tip.clone();
-    if let Some(details) = &mut tip.details {
-        details.chat_id = services::current_chat(app, details.chat_id);
-    }
-    let recorded = app.stores.games.record_tip(&sent.transaction.signature, &tip, sent.at);
+    let recorded = app.stores.games.record_tip(&sent.transaction.signature, tip, sent.at);
     if let Err(error) = &recorded {
         error!("Could not record a tip: {error}");
     }
@@ -1190,8 +1194,55 @@ mod tests {
         stopped(&test, 90, &Progress { tip: Some(detailed(-100)), sent: Some(sent), ending, ..shown() });
         services::migrate_chat(&test.app, -100, -200, 1, Keep::Old).unwrap();
         services::migrate_chat(&test.app, -300, -400, 1, Keep::Old).unwrap();
+        // Another process, after a restart.
+        let games = &test.app.stores.games;
+        assert_eq!([-100, -200, -300].map(|chat| games.current_chat(chat).unwrap()), [-200, -200, -400]);
         follow_all(&test).await;
         assert_eq!(recorded(&test), (at, -200));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_result_comes_to_the_new_id_of_a_group() {
+        // The bot heard about the new ID before, or hears it with the refusal of the result.
+        for heard_before in [true, false] {
+            let test = test_app();
+            let sent = sent(&test, 0).await;
+            let ending = Some(Ending { paid: true, text: "✅ Paid".into() });
+            let message = Some(MessageRef { chat_id: -100, message_id: 50 });
+            stopped(&test, 0, &Progress { tip: Some(detailed(-100)), sent: Some(sent), ending, message, ..shown() });
+            if heard_before {
+                services::migrate_chat(&test.app, -100, -200, 1, Keep::Old).unwrap();
+            } else {
+                let moved = json!({
+                    "ok": false, "error_code": 400, "parameters": { "migrate_to_chat_id": -200 },
+                    "description": "Bad Request: group chat was upgraded to a supergroup chat",
+                });
+                test.tg.refuse("editMessageText", 400, "Bad Request: message to edit not found");
+                test.tg.answer("sendMessage", Ok(moved));
+                follow_all(&test).await;
+                assert_eq!(test.tg.calls("sendMessage").len(), 1);
+                assert!(!claim(&test).finished);
+            }
+            follow_all(&test).await;
+            let messages = test.tg.calls("sendMessage");
+            let [.., result, notice] = messages.as_slice() else { panic!("{messages:?}") };
+            assert_eq!((&result["chat_id"], &result["text"]), (&json!(-200), &json!("✅ Paid")), "{heard_before}");
+            assert_eq!(result.get("reply_parameters"), None, "the message has another number there");
+            assert_eq!(notice["text"], "💸");
+            assert_eq!(test.tg.calls("editMessageText").len(), usize::from(!heard_before));
+            assert!(claim(&test).finished);
+            assert_eq!(recorded(&test).1, -200);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_result_does_not_wait_for_the_moves_of_chats() {
+        let test = test_app();
+        fund(&test, 2 * SOL, &[]);
+        test.sql("games.sqlite", "DROP TABLE moved_chats");
+        run(&test.message("/withdraw", false), order(&test)).await.unwrap();
+        assert!(texts(&test, "editMessageText")[0].starts_with("✅ 1000000000"));
+        assert!(claim(&test).finished);
     }
 
     #[tokio::test(start_paused = true)]

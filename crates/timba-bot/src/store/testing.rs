@@ -30,7 +30,8 @@ use crate::verify_state;
 use crate::wallet::Prepared;
 
 /// Tables that the TypeScript stores do not have.
-const NEW_TABLES: [&str; 4] = ["creating_messages", "faucet_commands", "faucet_transactions", "late_game_messages"];
+const NEW_TABLES: [&str; 5] =
+    ["creating_messages", "faucet_commands", "faucet_transactions", "late_game_messages", "moved_chats"];
 
 /// Hides the columns that the recorded games do not have. No recorded call fills them.
 const WITHOUT_NEW_COLUMNS: &str = "

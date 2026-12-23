@@ -42,7 +42,8 @@ fn has_diagnostic_key(value: &Value, depth: usize) -> bool {
     }
 }
 
-/// An `@username` is a name, whatever it says. A word joiner can follow the `@`.
+/// An `@username` is a name, whatever it says. Word joiners can follow the `@`: one from
+/// [`super::display::without_mention`], and those that somebody copied.
 fn without_usernames(text: &str) -> Cow<'_, str> {
     if !text.contains('@') {
         return text.into();
@@ -50,7 +51,7 @@ fn without_usernames(text: &str) -> Cow<'_, str> {
     let mut parts = text.split('@');
     let first = parts.next().unwrap_or_default().to_string();
     let rest = |part: &str| {
-        let part = part.strip_prefix(WORD_JOINER).unwrap_or(part);
+        let part = part.trim_start_matches(WORD_JOINER);
         format!("@{}", part.trim_start_matches(|character: char| character.is_ascii_alphanumeric() || character == '_'))
     };
     parts.fold(first, |kept, part| kept + &rest(part)).into()
@@ -71,7 +72,7 @@ fn contains_raw_error_details(text: &str) -> bool {
 pub fn harmless(name: &str) -> String {
     // The text around a name counts too, as in "STATUS: 500", or in a link to "x/b.rs:1".
     let around = format!(
-        "{name}: 500\n{name} 500\n{name}:5\n{name} failed {name}\nrequest {name}\nJupiter {name}\n\
+        "{name}: 500\n{name} 500\n/a/{name}:5\n{name} failed {name}\nrequest {name}\nJupiter {name}\n\
          <a href=\"https://a/b/c\">{name}</a>"
     );
     if !contains_raw_error_details(name) && !contains_raw_error_details(&around) {
@@ -81,7 +82,8 @@ pub fn harmless(name: &str) -> String {
     let mut characters = name.chars().peekable();
     while let Some(character) = characters.next() {
         joined.push(character);
-        if character.is_alphanumeric() && characters.peek().is_some_and(|next| next.is_alphanumeric()) {
+        // Every diagnostic has a word, so the numbers stay as they are. People copy them.
+        if character.is_alphabetic() && characters.peek().is_some_and(|next| next.is_alphabetic()) {
             joined.push(WORD_JOINER);
         }
     }
@@ -110,6 +112,7 @@ pub fn guard_payload(mut value: Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use super::super::display::without_mention;
     use super::*;
     use serde_json::json;
 
@@ -174,7 +177,7 @@ mod tests {
 
     #[test]
     fn a_name_like_an_error_looks_the_same_and_passes() {
-        assert_eq!(harmless("Error 404"), "E\u{2060}r\u{2060}r\u{2060}o\u{2060}r 4\u{2060}0\u{2060}4");
+        assert_eq!(harmless("Error 404"), "E\u{2060}r\u{2060}r\u{2060}o\u{2060}r 404", "people copy numbers");
         assert_eq!(harmless("too_big"), "t\u{2060}o\u{2060}o_b\u{2060}i\u{2060}g");
         assert_eq!(harmless("x/b.rs:1"), "x/b.r\u{2060}s:1");
         for name in ["", "Ana", "Terror", "@error", "Error_x", "SOL", "status_1"] {
@@ -236,6 +239,10 @@ mod tests {
         "?api-key=1",
         "{\"stack\":1}",
         "re\u{17f}ponse",
+        // The name that somebody copied from a list, with one more letter that nobody sees.
+        "@\u{2060}Error",
+        "@\u{2060}\u{2060}Error",
+        "@\u{200b}Error",
     ];
 
     proptest::proptest! {
@@ -249,9 +256,11 @@ mod tests {
         ) {
             let name = format!("{before}{sample}{after}");
             let shown = harmless(&name);
-            proptest::prop_assert_eq!(without_joiners(&shown), name);
-            let message = sentence.replace("{}", &shown).replace("[]", &harmless(other));
-            proptest::prop_assert!(!contains_raw_error_details(&message), "{:?}", message);
+            proptest::prop_assert_eq!(without_joiners(&shown), without_joiners(&name));
+            for quiet in [String::clone, |name: &String| without_mention(name)] {
+                let message = sentence.replace("{}", &quiet(&shown)).replace("[]", &harmless(other));
+                proptest::prop_assert!(!contains_raw_error_details(&message), "{:?}", message);
+            }
         }
     }
 

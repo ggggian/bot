@@ -204,7 +204,8 @@ The code is in `crates/timba-bot/src/handlers/wallet`.
 - The message that starts a forum topic is not a message that `/tip` or a prompt answers.
 - `/tips` in a group shows only the tips of that group, without links to the transactions, because these lead to the wallets of people. In a private chat it shows all tips with their links.
 - `/tips` shows the names from the moment of the tip, and `/tipboard` the names of today. Both use the dollars from the moment of the tip. A tip without a price counts as $0, and the message says so.
-- `/tipboard` and `/leaderboard` leave out people who left the group, and say when Telegram did not tell about somebody. After five people without an answer, the bot asks about nobody else for this message.
+- `/tipboard` and `/leaderboard` leave out people who left the group, and say when Telegram did not tell about somebody. After five people in a row without an answer, the bot asks about nobody else for this message.
+- When a group becomes a supergroup, a payment that is still open shows its result in a new message there, and its tip counts for the new group.
 - A payment with a tip is only finished when the tip is stored for the lists. The next search tries it again, before the recipient reads about the tip.
 - Positions: the cost moves with a token-to-token swap also when the decimals of a token are no longer known.
 - The private key is only sent to the private chat of its owner. The bot first sends a message without the key, stores its place in the table `key_messages` of `transaction-history.sqlite`, and then edits the key into it. So it can delete every message with a key, also after a lost answer or a crash. It repeats the deletion while Telegram has a problem. A stop waits until the key was there for its minute and tries once, and the next start deletes what is left. When Telegram refuses it, for example because the user blocked the bot, each start tries it again for 30 days.

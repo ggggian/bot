@@ -25,7 +25,7 @@ pub struct Members<'a> {
     known: HashMap<String, bool>,
     /// Telegram gave no clear answer about someone, who then counts as not in the group.
     pub is_unclear: bool,
-    /// The people since the last clear answer. After [`IN_VAIN`] of them the bot asks no more,
+    /// The people in a row without a clear answer. After [`IN_VAIN`] of them the bot asks no more,
     /// because a list can have hundreds.
     unanswered: usize,
 }
@@ -39,32 +39,34 @@ impl<'a> Members<'a> {
 
     /// Whether someone is in the group. `None` when a question to Telegram can tell.
     pub fn has(&self, id: &str) -> Option<bool> {
-        self.known.get(id).copied().or((self.unanswered >= IN_VAIN).then_some(false))
+        // The statistics keep the address of a wallet without a Telegram account.
+        let is_wallet = id.parse::<u64>().is_err();
+        self.known.get(id).copied().or((is_wallet || self.unanswered >= IN_VAIN).then_some(false))
     }
 
     /// Asks Telegram about these people, and remembers the clear answers.
     pub async fn ask(&mut self, ids: impl IntoIterator<Item = &String>) {
         let (app, chat_id) = (self.app, self.chat_id);
-        let check = |id: String| async move {
-            // The statistics keep the address of a wallet without a Telegram account.
-            let Ok(telegram_id) = id.parse() else { return (id, false, true) };
-            match app.tg.is_chat_member(chat_id, telegram_id).await {
-                Ok(is_member) => (id, is_member, true),
+        let check = |(id, telegram_id): (String, u64)| async move {
+            let answer = match app.tg.is_chat_member(chat_id, telegram_id).await {
+                Ok(is_member) => Some(is_member),
                 Err(error) => {
                     warn!("Could not check a member of chat {chat_id}: {error}");
-                    (id, false, error.is_unknown_person())
+                    error.is_unknown_person().then_some(false)
                 }
-            }
+            };
+            (id, answer)
         };
-        let checks: Vec<_> = ids.into_iter().cloned().map(check).collect();
-        let answers: Vec<(String, bool, bool)> = stream::iter(checks).buffered(CHECKED_AT_ONCE).collect().await;
-        let clear: Vec<(String, bool)> =
-            answers.iter().filter(|answer| answer.2).map(|(id, is, _)| (id.clone(), *is)).collect();
-        self.is_unclear |= clear.len() < answers.len();
-        self.unanswered = if clear.is_empty() { self.unanswered + answers.len() } else { 0 };
+        let checks: Vec<_> = ids.into_iter().filter_map(|id| Some((id.clone(), id.parse().ok()?))).map(check).collect();
+        let answers: Vec<(String, Option<bool>)> = stream::iter(checks).buffered(CHECKED_AT_ONCE).collect().await;
+        for (_, answer) in &answers {
+            self.unanswered = if answer.is_some() { 0 } else { self.unanswered + 1 };
+            self.is_unclear |= answer.is_none();
+        }
+        let clear: Vec<(String, bool)> = answers.iter().filter_map(|(id, is)| Some((id.clone(), (*is)?))).collect();
         if let Err(error) = app.stores.games.save_memberships(chat_id, &clear, now_ms()) {
             warn!("Could not remember the members of chat {chat_id}: {error}");
         }
-        self.known.extend(answers.into_iter().map(|(id, is_member, _)| (id, is_member)));
+        self.known.extend(answers.into_iter().map(|(id, answer)| (id, answer.unwrap_or(false))));
     }
 }
