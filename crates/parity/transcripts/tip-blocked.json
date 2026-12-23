@@ -344,6 +344,34 @@
               "ending": { "paid": true, "text": "✅ Tip of 1 USDC ($1) to @dino_parity sent" }
             }
           }
+        },
+        {
+          "action": "command:-1007000000001:3",
+          "claimed_at": "{ms: step 2}",
+          "finished": 1,
+          "progress": {
+            "json": {
+              "message": null,
+              "menu": false,
+              "tip": {
+                "from": 700000001,
+                "to": 700000002,
+                "notice": "💸 <a href=\"tg://user?id=700000001\">@ana_parity</a> sent you <b>1 USDC ($1)</b>.",
+                "details": {
+                  "chat_id": -1007000000001,
+                  "sender_name": "@ana_parity",
+                  "recipient_name": "@beto_parity",
+                  "amount": 1000000,
+                  "ticker": "USDC",
+                  "decimals": 6,
+                  "usd": 1.0
+                }
+              },
+              "sent": null,
+              "unclear": false,
+              "ending": null
+            }
+          }
         }
       ]
     }
