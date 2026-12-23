@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS wallet_payments (
 ";
 
 /// How far a payment came.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Progress {
     /// The message that shows the payment.
     pub message: Option<MessageRef>,
@@ -40,12 +40,29 @@ pub struct Progress {
     pub ending: Option<Ending>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tip {
     pub from: u64,
     pub to: u64,
     /// HTML for the person who gets the tip.
     pub notice: String,
+    /// `None` in a payment from before the lists of tips.
+    pub details: Option<TipDetails>,
+}
+
+/// What `/tips` and `/tipboard` show about a tip.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TipDetails {
+    /// Where the sender used the command.
+    pub chat_id: i64,
+    pub sender_name: String,
+    pub recipient_name: String,
+    /// In base units.
+    pub amount: u64,
+    pub ticker: String,
+    pub decimals: u8,
+    /// The value in dollars at the time of the tip. `None` without a price.
+    pub usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,7 +83,7 @@ pub struct Ending {
 }
 
 /// A claimed payment.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Claim {
     pub claimed_at: i64,
     /// The user saw the result, or can no longer see it.
@@ -196,7 +213,20 @@ mod tests {
         Progress {
             message: Some(MessageRef { chat_id: -100, message_id: 5 }),
             menu: true,
-            tip: Some(Tip { from: 7, to: 8, notice: "a tip".into() }),
+            tip: Some(Tip {
+                from: 7,
+                to: 8,
+                notice: "a tip".into(),
+                details: Some(TipDetails {
+                    chat_id: -100,
+                    sender_name: "@ana".into(),
+                    recipient_name: "Bob".into(),
+                    amount: u64::MAX,
+                    ticker: "TIMBA".into(),
+                    decimals: 6,
+                    usd: Some(9.99999983),
+                }),
+            }),
             sent: Some(Sent {
                 transaction: Prepared {
                     signature: "Sig".into(),
@@ -210,6 +240,18 @@ mod tests {
             unclear: true,
             ending: Some(Ending { paid: true, text: "done".into() }),
         }
+    }
+
+    #[test]
+    fn a_tip_of_an_older_version_can_be_read() {
+        let (directory, payments) = open();
+        let tip = Tip { from: 7, to: 8, notice: "a tip".into(), details: None };
+        payments.claim("a", &Progress { tip: Some(tip.clone()), ..Progress::default() }, 1).unwrap();
+        let file = Connection::open(directory.path().join("transaction-history.sqlite")).unwrap();
+        file.execute_batch("UPDATE wallet_payments SET progress = json_remove(progress, '$.tip.details')").unwrap();
+        let stored: String = file.query_row("SELECT progress FROM wallet_payments", [], |row| row.get(0)).unwrap();
+        assert!(stored.contains("a tip") && !stored.contains("details"), "{stored}");
+        assert_eq!(payments.get("a").unwrap().unwrap().progress.tip, Some(tip));
     }
 
     #[test]

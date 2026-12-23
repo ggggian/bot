@@ -7,11 +7,13 @@ mod late;
 mod players;
 mod schema;
 mod stats;
+mod tips;
 
 pub use creations::{Claim, CreationState, CreationUpdate, NewCreation, PendingCreation, Replacement};
 pub use late::LateChat;
 pub use players::{PendingParticipant, PlayerMapping, WrappedContext};
 pub use stats::PlayerStats;
+pub use tips::{PlayerTip, Side, TipTotal};
 
 use std::path::Path;
 
@@ -111,6 +113,7 @@ pub(crate) fn layout() -> Layout {
         reader("chat_membership_cache", players::read_membership),
         reader("late_game_messages", late::read_late_chat),
         reader("creating_messages", late::read_creating_message),
+        reader("wrapped_tips", tips::read_row),
     ];
     Layout { upgrade: |conn| schema::upgrade(conn, 0), readers }
 }
@@ -584,6 +587,7 @@ fn move_chat(tx: &rusqlite::Connection, old: i64, new: i64, now: i64) -> Result<
         "UPDATE OR REPLACE game_messages SET chat_id = ? WHERE chat_id = ?",
         "UPDATE OR REPLACE game_message_deliveries SET chat_id = ? WHERE chat_id = ?",
         "UPDATE OR REPLACE late_game_messages SET chat_id = ? WHERE chat_id = ?",
+        "UPDATE wrapped_tips SET chat_id = ? WHERE chat_id = ?",
     ] {
         run(tx, sql, [new, old])?;
     }

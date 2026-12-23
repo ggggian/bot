@@ -80,6 +80,7 @@ pub fn reserve_wrapped_post(app: &App, group: i64) -> anyhow::Result<bool> {
 mod tests {
     use super::*;
     use crate::store::chats::ChatToken;
+    use crate::store::payments::Tip;
     use crate::testing::{test_app, TestApp};
     use rusqlite::Connection;
 
@@ -157,9 +158,10 @@ mod tests {
         let games = &test.app.stores.games;
         games.save_player("wallet", "7", None).unwrap();
         for (signature, from, to, seconds) in
-            [("a", "7", "8", 0), ("b", "7", "9", 9), ("c", "8", "7", 9), ("d", "7", "8", 10), ("e", "7", "8", -1)]
+            [("a", 7, 8, 0), ("b", 7, 9, 9), ("c", 8, 7, 9), ("d", 7, 8, 10), ("e", 7, 8, -1)]
         {
-            games.record_wrapped_tip(signature, from, to, (YEAR_START + seconds) * 1000).unwrap();
+            let tip = Tip { from, to, notice: String::new(), details: None };
+            games.record_tip(signature, &tip, (YEAR_START + seconds) * 1000).unwrap();
         }
         let identity = wrapped_identity(&test.app, 7, YEAR_START + 10).unwrap().unwrap();
         assert_eq!((identity.wallet.as_str(), identity.tips), ("wallet", Tips { sent: 2, received: 1 }));

@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS creating_messages (
 const INDEXES: &str = "
 CREATE INDEX IF NOT EXISTS idx_wrapped_tips_sender_recorded_at ON wrapped_tips(sender, recorded_at);
 CREATE INDEX IF NOT EXISTS idx_wrapped_tips_recipient_recorded_at ON wrapped_tips(recipient, recorded_at);
+CREATE INDEX IF NOT EXISTS idx_wrapped_tips_chat_recorded_at ON wrapped_tips(chat_id, recorded_at);
 CREATE INDEX IF NOT EXISTS idx_game_message_deliveries_retry ON game_message_deliveries(status, updated_at);
 CREATE INDEX IF NOT EXISTS idx_pending_game_creations_retry ON pending_game_creations(next_attempt_at);
 CREATE INDEX IF NOT EXISTS idx_game_participants_game_status ON game_participants (game_address, status);
@@ -177,6 +178,20 @@ const ADDED_COLUMNS: &[(&str, &[&str])] = &[
     (
         "game_participants",
         &["status TEXT NOT NULL DEFAULT 'confirmed'", "join_signature TEXT", "last_verified_at INTEGER"],
+    ),
+    // The details of a tip. They are empty in the tips from before these columns, and in the tips
+    // that are too old for the lists. Timba Wrapped still counts those.
+    (
+        "wrapped_tips",
+        &[
+            "chat_id INTEGER",
+            "sender_name TEXT",
+            "recipient_name TEXT",
+            "amount INTEGER",
+            "token_ticker TEXT",
+            "token_decimals INTEGER",
+            "usd REAL",
+        ],
     ),
     ("player_mappings", &["display_name TEXT"]),
     // Old rows can come from display names, which anyone can choose. They stay unused until

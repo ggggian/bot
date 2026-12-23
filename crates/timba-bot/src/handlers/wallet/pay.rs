@@ -317,14 +317,13 @@ async fn show(app: &App, at: MessageRef, progress: &Progress, text: &str) -> Res
     app.tg.send(at.chat_id, message.reply_to(at.message_id)).await.map(drop)
 }
 
-/// A tip counts for Timba Wrapped. The payment is good without that.
+/// Stores a tip for the lists of tips and Timba Wrapped. The payment is good without that.
 fn remember_tip(app: &App, tip: &Tip, signature: &str) {
     for address in [tip.from, tip.to].iter().filter_map(|user| app.wallet.address(*user).ok()) {
         app.wallet.forget(&address);
     }
-    let (from, to) = (tip.from.to_string(), tip.to.to_string());
-    if let Err(error) = app.stores.games.record_wrapped_tip(signature, &from, &to, time::now_ms()) {
-        warn!("Could not record a tip for Wrapped: {error}");
+    if let Err(error) = app.stores.games.record_tip(signature, tip, time::now_ms()) {
+        warn!("Could not record a tip: {error}");
     }
 }
 
@@ -1027,7 +1026,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_database_that_takes_no_changes_does_not_hide_the_result() {
-        let tip = Tip { from: 7, to: 8, notice: "💸".into() };
+        let tip = Tip { from: 7, to: 8, notice: "💸".into(), details: None };
         for (tip, said) in [(None, vec![WAITING]), (Some(tip), vec![WAITING, "💸"])] {
             let test = test_app();
             fund(&test, 2 * SOL, &[]);
@@ -1091,7 +1090,7 @@ mod tests {
     async fn a_paid_tip_is_announced_once() {
         let test = test_app();
         fund(&test, 2 * SOL, &[]);
-        let tip = Tip { from: 7, to: 8, notice: "💸 a <b>tip</b>".into() };
+        let tip = Tip { from: 7, to: 8, notice: "💸 a <b>tip</b>".into(), details: None };
         let ctx = test.message("/tip", true);
         run(&ctx, Order { tip: Some(tip.clone()), ..order(&test) }).await.unwrap();
         let notice = &test.tg.calls("sendMessage")[1];
@@ -1141,7 +1140,7 @@ mod tests {
             let requests = trouble.len();
             test.tg.answer("sendMessage", Ok(json!({ "ok": true, "result": message(50, WAITING, false) })));
             trouble.into_iter().for_each(|answer| test.tg.answer("sendMessage", answer));
-            let tip = Some(Tip { from: 7, to: 8, notice: "💸".into() });
+            let tip = Some(Tip { from: 7, to: 8, notice: "💸".into(), details: None });
             run(&test.message("/tip", false), Order { tip, ..order(&test) }).await.unwrap();
             assert_eq!(test.tg.calls("sendMessage").len(), 1 + requests);
             for _ in 0..2 {

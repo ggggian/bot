@@ -1,22 +1,14 @@
 //! `/leaderboard` and `/globalboard`.
 
-use std::collections::HashMap;
-
-use futures::{stream, StreamExt};
-use timba_runtime::time::now_ms;
-use timba_runtime::warn;
-
 use super::names::quiet_name;
 use super::rates::Rates;
 use crate::app::App;
+use crate::handlers::members::{Members, CHECKED_AT_ONCE};
 use crate::leaderboard::{message, named, Named, Player, Scope};
 use crate::store::games::PlayerStats;
 use crate::telegram::{Ctx, Outgoing};
 
 const SHOWN: usize = 5;
-const CHECKED_AT_ONCE: usize = 8;
-/// How long the bot trusts what Telegram said about a member.
-const MEMBERSHIP_LIFE_MS: i64 = 30 * 60 * 1000;
 
 /// `/leaderboard`
 pub async fn leaderboard(ctx: &Ctx) -> anyhow::Result<()> {
@@ -27,11 +19,11 @@ pub async fn leaderboard(ctx: &Ctx) -> anyhow::Result<()> {
     let (app, games) = (&ctx.app, &ctx.app.stores.games);
     let ranked = rank(app, games.chat_leaderboard(chat.id)?).await;
     let ids: Vec<String> = ranked.iter().map(|player| player.telegram_id.clone()).collect();
-    let mut members = games.memberships(chat.id, &ids, now_ms() - MEMBERSHIP_LIFE_MS)?;
+    let mut members = Members::read(app, chat.id, &ids)?;
     let named = loop {
-        match named(&ranked, SHOWN, CHECKED_AT_ONCE, |player| members.get(&player.telegram_id).copied()) {
+        match named(&ranked, SHOWN, CHECKED_AT_ONCE, |player| members.has(&player.telegram_id)) {
             Ok(named) => break named,
-            Err(unknown) => members.extend(check_members(app, chat.id, &unknown).await),
+            Err(unknown) => members.ask(unknown.iter().map(|player| &player.telegram_id)).await,
         }
     };
     show(ctx, Scope::Chat(chat.title.as_deref().unwrap_or_default()), named).await
@@ -59,32 +51,6 @@ async fn rank(app: &App, stats: Vec<PlayerStats>) -> Vec<Player> {
     let mut players: Vec<Player> = stats.into_iter().zip(profits).map(player).collect();
     players.sort_by(|left, right| right.net_usd.total_cmp(&left.net_usd));
     players
-}
-
-/// Asks Telegram who is in a chat, and remembers the clear answers.
-async fn check_members(app: &App, chat_id: i64, players: &[&Player]) -> HashMap<String, bool> {
-    let check = |player: &Player| {
-        let id = player.telegram_id.clone();
-        async move {
-            // The statistics keep the address of a wallet without a Telegram account.
-            let Ok(telegram_id) = id.parse() else { return (id, false, true) };
-            match app.tg.is_chat_member(chat_id, telegram_id).await {
-                Ok(is_member) => (id, is_member, true),
-                Err(error) => {
-                    warn!("Could not check a member of chat {chat_id}: {error}");
-                    (id, false, error.code() == Some(400))
-                }
-            }
-        }
-    };
-    let checks: Vec<_> = players.iter().map(|player| check(player)).collect();
-    let answers: Vec<(String, bool, bool)> = stream::iter(checks).buffered(CHECKED_AT_ONCE).collect().await;
-    let clear: Vec<(String, bool)> =
-        answers.iter().filter(|answer| answer.2).map(|(id, is, _)| (id.clone(), *is)).collect();
-    if let Err(error) = app.stores.games.save_memberships(chat_id, &clear, now_ms()) {
-        warn!("Could not remember the members of chat {chat_id}: {error}");
-    }
-    answers.into_iter().map(|(id, is_member, _)| (id, is_member)).collect()
 }
 
 async fn show(ctx: &Ctx, scope: Scope<'_>, players: Vec<&Player>) -> anyhow::Result<()> {
