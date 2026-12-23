@@ -11,7 +11,7 @@ use timba_runtime::env::js_trim;
 use timba_runtime::error;
 
 use super::display::escape_html;
-use super::{is_shared_account, without_joiners, Ctx};
+use super::{harmless, is_shared_account, without_joiners, Ctx};
 use crate::store::games::Games;
 
 /// Someone a command names.
@@ -256,7 +256,7 @@ pub enum Resolved {
 
 /// What to say about a username that is [`Resolved::NotVerified`], as HTML.
 pub fn not_verified_text(username: &str) -> String {
-    let username = escape_html(username);
+    let username = escape_html(&harmless(username));
     format!(
         "I couldn't verify <code>{username}</code>. Reply to their message or pick them from Telegram's mention list."
     )

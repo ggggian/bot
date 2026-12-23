@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use futures::StreamExt;
 use timba_protocol::Address;
@@ -156,6 +157,8 @@ pub(super) async fn run(ctx: &Ctx, order: Order) -> anyhow::Result<Answer> {
         tip: order.tip.clone(),
         ..Progress::default()
     };
+    // The end of an earlier attempt is not the end of this one.
+    app.states.wallet.told.remove(&order.action);
     if let Some(earlier) = payments.claim(&order.action, &progress, time::now_ms())? {
         if earlier.is_made() {
             info!("Payment {} was already made", order.action);
@@ -280,31 +283,34 @@ async fn end(app: &App, action: &str, progress: Progress, ending: Ending) -> boo
 
 /// Shows the stored result of a payment, and finishes it once its user could see it.
 async fn tell(app: &App, action: &str, progress: &Progress, ending: &Ending) {
-    if let Some(at) = progress.message {
+    let (action, told) = (&action.to_string(), &app.states.wallet.told);
+    if let Some(at) = progress.message.filter(|_| told.get(action).is_none()) {
         if let Err(error) = show(app, at, progress, &ending.text).await {
             warn!("Could not show the result of payment {action}: {error}");
             // The next search tries again, unless Telegram will never take it.
-            if !error.is_refused() || services::learn_move(app, at.chat_id, &error).is_some() {
+            if !error.is_refused() {
                 return;
             }
         }
+        told.put(action.clone(), (), Duration::MAX);
     }
     let tip = progress.tip.as_ref().zip(progress.sent.as_ref()).filter(|_| ending.paid);
     if let Some((tip, sent)) = tip {
         // From now on, only the record and the notice are missing, and the next search tries them again.
-        // Without this row, each search would show the result again.
-        let told = Progress { message: None, ..progress.clone() };
-        if !save(app, action, &told) || !remember_tip(app, tip, sent) || !notify(app, tip).await {
+        // Without this row, a search after a restart would show the result again.
+        let progress = Progress { message: None, ..progress.clone() };
+        if !save(app, action, &progress) || !remember_tip(app, tip, sent) || !notify(app, tip).await {
             return;
         }
     }
-    if let Err(error) = app.stores.payments.finish(action) {
-        error!("Could not finish payment {action}: {error}");
+    match app.stores.payments.finish(action) {
+        Ok(()) => told.remove(action),
+        Err(error) => error!("Could not finish payment {action}: {error}"),
     }
 }
 
-/// Shows the state of a payment in its message, or in a new one when that is gone or shows
-/// another menu now.
+/// Shows the state of a payment in its message, or in a new one when that is gone, shows another
+/// menu now or stayed behind in a group that became a supergroup.
 async fn show(app: &App, at: MessageRef, progress: &Progress, text: &str) -> Result<(), TgError> {
     let message = Outgoing::html(text).no_preview();
     let message = if progress.menu { message.keyboard(keyboards::back_to_wallet()) } else { message };
@@ -312,18 +318,26 @@ async fn show(app: &App, at: MessageRef, progress: &Progress, text: &str) -> Res
         warn!("Could not read whether chat {} moved: {error}", at.chat_id);
         at.chat_id
     });
-    if chat_id != at.chat_id {
-        // A supergroup numbers its messages anew, so the old number means another message there.
-        return app.tg.send(chat_id, message).await.map(drop);
-    }
+    let shown = if chat_id == at.chat_id {
+        update(app, at, progress, &message).await
+    } else {
+        app.tg.send(chat_id, message.clone()).await.map(drop)
+    };
+    let Err(error) = shown else { return Ok(()) };
+    // A supergroup numbers its messages anew, so the old number means another message there.
+    let Some(new_id) = services::learn_move(app, chat_id, &error) else { return Err(error) };
+    app.tg.send(new_id, message).await.map(drop)
+}
+
+async fn update(app: &App, at: MessageRef, progress: &Progress, message: &Outgoing) -> Result<(), TgError> {
     let is_replaced = progress.menu && progress.unclear && app.states.wallet.is_menu_used(&at);
     if !is_replaced {
-        match app.tg.edit_menu(at, progress.menu, &message).await {
+        match app.tg.edit_menu(at, progress.menu, message).await {
             Err(error) if error.is_refused() => warn!("Could not edit the message of a payment: {error}"),
             result => return result,
         }
     }
-    app.tg.send(at.chat_id, message.reply_to(at.message_id)).await.map(drop)
+    app.tg.send(at.chat_id, message.clone().reply_to(at.message_id)).await.map(drop)
 }
 
 /// Stores a tip for the lists of tips and Timba Wrapped. Returns false when a later search must try
@@ -426,7 +440,6 @@ async fn search(wallet: &Wallet, sent: &Sent, unclear: bool, now: i64) -> Found 
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
 
     use serde_json::{json, Value};
     use timba_runtime::solana::rpc::RpcError;
@@ -1187,18 +1200,28 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_tip_has_the_time_of_its_payment_and_the_new_id_of_its_chat() {
-        let test = test_app();
+        let mut test = test_app();
         let sent = sent(&test, 90).await;
         let at = sent.at;
         let ending = Some(Ending { paid: true, text: "✅".into() });
         stopped(&test, 90, &Progress { tip: Some(detailed(-100)), sent: Some(sent), ending, ..shown() });
         services::migrate_chat(&test.app, -100, -200, 1, Keep::Old).unwrap();
         services::migrate_chat(&test.app, -300, -400, 1, Keep::Old).unwrap();
-        // Another process, after a restart.
+        test.restart();
         let games = &test.app.stores.games;
         assert_eq!([-100, -200, -300].map(|chat| games.current_chat(chat).unwrap()), [-200, -200, -400]);
         follow_all(&test).await;
         assert_eq!(recorded(&test), (at, -200));
+    }
+
+    /// Telegram refuses the message in group -100, and tells the ID that the group has now.
+    fn moved(test: &TestApp) {
+        let moved = json!({
+            "ok": false, "error_code": 400, "parameters": { "migrate_to_chat_id": -200 },
+            "description": "Bad Request: group chat was upgraded to a supergroup chat",
+        });
+        test.tg.refuse("editMessageText", 400, "Bad Request: message to edit not found");
+        test.tg.answer("sendMessage", Ok(moved));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1213,15 +1236,7 @@ mod tests {
             if heard_before {
                 services::migrate_chat(&test.app, -100, -200, 1, Keep::Old).unwrap();
             } else {
-                let moved = json!({
-                    "ok": false, "error_code": 400, "parameters": { "migrate_to_chat_id": -200 },
-                    "description": "Bad Request: group chat was upgraded to a supergroup chat",
-                });
-                test.tg.refuse("editMessageText", 400, "Bad Request: message to edit not found");
-                test.tg.answer("sendMessage", Ok(moved));
-                follow_all(&test).await;
-                assert_eq!(test.tg.calls("sendMessage").len(), 1);
-                assert!(!claim(&test).finished);
+                moved(&test);
             }
             follow_all(&test).await;
             let messages = test.tg.calls("sendMessage");
@@ -1229,10 +1244,79 @@ mod tests {
             assert_eq!((&result["chat_id"], &result["text"]), (&json!(-200), &json!("✅ Paid")), "{heard_before}");
             assert_eq!(result.get("reply_parameters"), None, "the message has another number there");
             assert_eq!(notice["text"], "💸");
+            assert_eq!(messages.len(), if heard_before { 2 } else { 3 });
             assert_eq!(test.tg.calls("editMessageText").len(), usize::from(!heard_before));
             assert!(claim(&test).finished);
             assert_eq!(recorded(&test).1, -200);
         }
+    }
+
+    /// Without this text, the user could pay again.
+    #[tokio::test(start_paused = true)]
+    async fn an_unknown_result_comes_to_the_new_id_of_a_group() {
+        let test = test_app();
+        test.chain.lose();
+        let sent = sent(&test, 24 * 60 + 1).await;
+        let message = Some(MessageRef { chat_id: -100, message_id: 50 });
+        stopped(&test, 24 * 60 + 1, &Progress { sent: Some(sent), message, ..shown() });
+        let _is_down = no_statuses(&test);
+        moved(&test);
+        for _ in 0..2 {
+            follow_all(&test).await;
+            let messages = test.tg.calls("sendMessage");
+            assert_eq!(messages.len(), 2, "{messages:?}");
+            assert_eq!(messages[1]["chat_id"], -200);
+            let text = messages[1]["text"].as_str().unwrap();
+            assert!(text.contains(&claim(&test).progress.sent.unwrap().transaction.signature), "{text}");
+        }
+        assert!(claim(&test).progress.unclear && !claim(&test).finished);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_result_that_cannot_be_marked_as_told_is_told_once() {
+        for tip in [None, Some(detailed(-100))] {
+            let test = test_app();
+            let is_tip = tip.is_some();
+            let sent = sent(&test, 0).await;
+            let ending = Some(Ending { paid: true, text: "✅ Paid".into() });
+            stopped(&test, 0, &Progress { tip, sent: Some(sent), ending, ..shown() });
+            test.sql(
+                FILE,
+                "CREATE TRIGGER full BEFORE UPDATE ON wallet_payments BEGIN SELECT RAISE(FAIL, 'full'); END",
+            );
+            for _ in 0..3 {
+                follow_all(&test).await;
+                assert_eq!(texts(&test, "editMessageText"), ["✅ Paid"], "tip: {is_tip}");
+                assert!(!claim(&test).finished);
+            }
+            assert!(texts(&test, "sendMessage").is_empty(), "the notice waits, because it could come twice");
+            test.sql(FILE, "DROP TRIGGER full");
+            for _ in 0..2 {
+                follow_all(&test).await;
+                assert!(claim(&test).finished);
+                assert_eq!(texts(&test, "editMessageText").len(), 1);
+                assert_eq!(texts(&test, "sendMessage").len(), usize::from(is_tip));
+            }
+        }
+    }
+
+    /// Telegram can deliver a command again after its payment failed.
+    #[tokio::test(start_paused = true)]
+    async fn the_end_of_another_attempt_is_told_too() {
+        let test = test_app();
+        test.sql(FILE, "CREATE TRIGGER full BEFORE UPDATE ON wallet_payments BEGIN SELECT RAISE(FAIL, 'full'); END");
+        test.chain.rpc.on(|_, method, _| {
+            let failure = json!({ "InstructionError": [0, { "Custom": 1 }] });
+            (method == "sendTransaction").then(|| Err(refusal(failure, &[])))
+        });
+        for attempts in 1..=2 {
+            let answer = run(&test.message("/pay", false), order(&test)).await.unwrap();
+            assert!(matches!(answer, Answer::Failed(_)), "{answer:?}");
+            assert_eq!(texts(&test, "editMessageText").len(), attempts);
+            follow_all(&test).await;
+            assert_eq!(texts(&test, "editMessageText").len(), attempts);
+        }
+        assert!(!claim(&test).finished);
     }
 
     #[tokio::test(start_paused = true)]

@@ -598,6 +598,9 @@ fn move_chat(tx: &rusqlite::Connection, old: i64, new: i64, now: i64) -> Result<
     ] {
         run(tx, sql, [new, old])?;
     }
+    // Every old ID leads to the newest one, and no ID leads back to itself.
+    run(tx, "DELETE FROM moved_chats WHERE old_id = ?", [new])?;
+    run(tx, "UPDATE moved_chats SET new_id = ? WHERE new_id = ?", [new, old])?;
     run(tx, "INSERT OR REPLACE INTO moved_chats (new_id, old_id) VALUES (?, ?)", [new, old])?;
     let sql = "UPDATE pending_game_creations SET chat_id = ?, updated_at = ? WHERE chat_id = ?";
     run(tx, sql, params![new, now, old]).map(drop)
@@ -1079,6 +1082,21 @@ mod tests {
         let pending = games.creation("new").unwrap().unwrap();
         let place = (pending.chat_id, pending.reply_to_message_id, pending.creation_message_id, pending.updated_at);
         assert_eq!(place, (-200, None, None, NOW + 1));
+    }
+
+    #[test]
+    fn a_chat_that_moves_again_is_found_with_every_old_id() {
+        let (games, ..) = store();
+        let now = |ids: [i64; 4]| ids.map(|id| games.current_chat(id).unwrap());
+        games.migrate_chat(-1, -2, NOW).unwrap();
+        games.migrate_chat(-9, -8, NOW).unwrap();
+        games.migrate_chat(-2, -3, NOW).unwrap();
+        assert_eq!(now([-1, -2, -3, -9]), [-3, -3, -3, -8]);
+        // The last news counts, and no ID leads back to itself.
+        games.migrate_chat(-3, -1, NOW).unwrap();
+        assert_eq!(now([-1, -2, -3, -9]), [-1, -1, -1, -8]);
+        games.migrate_chat(-1, -1, NOW).unwrap();
+        assert_eq!(now([-1, -2, -3, -9]), [-1, -1, -1, -8]);
     }
 
     #[test]

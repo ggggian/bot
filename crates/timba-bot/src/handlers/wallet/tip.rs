@@ -104,7 +104,7 @@ async fn of_name(ctx: &Ctx, message: &Message, sender: u64) -> anyhow::Result<Re
         Resolved::NotVerified { username } => not_verified_text(&username),
         Resolved::Unknown { username } => format!(
             "Unable to resolve <code>{}</code>. Ask them to start a chat with the bot first.",
-            escape_html(&username)
+            name_html(&username)
         ),
         Resolved::Sender => TO_SELF.into(),
         Resolved::Bot => TO_BOT.into(),
@@ -292,6 +292,8 @@ mod tests {
             ("@old 1", "I couldn't verify <code>@old</code>. Reply to their message or pick them from Telegram's mention list."),
             ("@me 1", TO_SELF),
             ("@nobody 1", "Unable to resolve <code>@nobody</code>. Ask them to start a chat with the bot first."),
+            // The check before Telegram would hide the whole answer for this word.
+            ("@a,error 1", "Unable to resolve <code>@a,e\u{2060}r\u{2060}r\u{2060}o\u{2060}r</code>. Ask them to start a chat with the bot first."),
         ] {
             command(&test.message(&format!("/tip {words}"), true)).await.unwrap();
             assert_eq!(said(&test), answer, "{words}");
