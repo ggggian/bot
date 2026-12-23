@@ -3,7 +3,7 @@
 use super::names::quiet_name;
 use super::rates::Rates;
 use crate::app::App;
-use crate::handlers::members::{Members, CHECKED_AT_ONCE};
+use crate::handlers::members::{Members, CHECKED_AT_ONCE, UNCHECKED};
 use crate::leaderboard::{message, named, Named, Player, Scope};
 use crate::store::games::PlayerStats;
 use crate::telegram::{Ctx, Outgoing};
@@ -26,7 +26,8 @@ pub async fn leaderboard(ctx: &Ctx) -> anyhow::Result<()> {
             Err(unknown) => members.ask(unknown.iter().map(|player| &player.telegram_id)).await,
         }
     };
-    show(ctx, Scope::Chat(chat.title.as_deref().unwrap_or_default()), named).await
+    let note = members.is_unclear.then_some(UNCHECKED);
+    show(ctx, Scope::Chat(chat.title.as_deref().unwrap_or_default()), named, note).await
 }
 
 /// `/globalboard`
@@ -34,7 +35,7 @@ pub async fn globalboard(ctx: &Ctx) -> anyhow::Result<()> {
     let ranked = rank(&ctx.app, ctx.app.stores.games.leaderboard()?).await;
     // Everybody can appear, so nobody is unknown.
     let named = named(&ranked, SHOWN, SHOWN, |_| Some(true)).unwrap_or_default();
-    show(ctx, Scope::Global, named).await
+    show(ctx, Scope::Global, named, None).await
 }
 
 /// Everybody with a finished game, the highest profit first.
@@ -53,13 +54,14 @@ async fn rank(app: &App, stats: Vec<PlayerStats>) -> Vec<Player> {
     players
 }
 
-async fn show(ctx: &Ctx, scope: Scope<'_>, players: Vec<&Player>) -> anyhow::Result<()> {
+async fn show(ctx: &Ctx, scope: Scope<'_>, players: Vec<&Player>, note: Option<&str>) -> anyhow::Result<()> {
     let chat_id = ctx.chat_id().filter(|_| ctx.is_group());
     let mut named = Vec::new();
     for player in players {
         named.push(Named { name: quiet_name(&ctx.app, chat_id, &player.telegram_id).await, player: player.clone() });
     }
-    ctx.reply(Outgoing::html(message(scope, &named, SHOWN))).await?;
+    let parts: Vec<String> = [message(scope, &named, SHOWN)].into_iter().chain(note.map(str::to_string)).collect();
+    ctx.reply(Outgoing::html(parts.join("\n\n"))).await?;
     Ok(())
 }
 
@@ -149,15 +151,26 @@ mod tests {
         test.tg.limit("getChatMember", 100);
         answer_member(&test, 8, "left", json!({}));
         leaderboard(&test.message("/lb", true)).await.unwrap();
-        assert!(sent(&test).ends_with("No statistics available yet - play a coinflip to appear here."));
+        let empty = "No statistics available yet - play a coinflip to appear here.\n\n";
+        assert!(sent(&test).ends_with(&format!("{empty}{UNCHECKED}")), "{}", sent(&test));
         answer_member(&test, 7, "administrator", json!({}));
         name(&test, 7, "@alice");
         leaderboard(&test.message("/lb", true)).await.unwrap();
-        assert!(sent(&test).contains("@\u{2060}alice"));
+        assert!(sent(&test).contains("@\u{2060}alice") && !sent(&test).contains(UNCHECKED));
         assert_eq!(asked(&test), [7, 8, 7]);
         let ids = ["7".to_string(), "8".to_string()];
         let known = test.app.stores.games.memberships(GROUP, &ids, 0).unwrap();
         assert_eq!((known.get("7"), known.get("8")), (Some(&true), Some(&false)));
+    }
+
+    #[tokio::test]
+    async fn the_leaderboard_stops_asking_when_telegram_says_nothing() {
+        let test = app_with_prices();
+        play(&test, 1, &(1..=20).collect::<Vec<_>>(), Some(1), DAY);
+        (0..100).for_each(|_| test.tg.refuse("getChatMember", 400, "Bad Request: CHAT_ADMIN_REQUIRED"));
+        leaderboard(&test.message("/lb", true)).await.unwrap();
+        assert!(sent(&test).ends_with(UNCHECKED), "{}", sent(&test));
+        assert_eq!(asked(&test).len(), CHECKED_AT_ONCE);
     }
 
     #[tokio::test]

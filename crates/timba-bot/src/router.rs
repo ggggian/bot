@@ -1019,6 +1019,10 @@ mod tests {
             let answer = answer(test, test.message(text, in_group)).await;
             assert!(answer.contains(&shown.replace("ERROR", ERROR_SHOWN)), "{text}: {answer}");
             assert!(!answer.contains(crate::error::GENERIC_ERROR) && !answer.contains("ERROR"), "{text}: {answer}");
+            let file = rusqlite::Connection::open(test.dir.path().join("games.sqlite")).unwrap();
+            let sql = "SELECT count(*) FROM games WHERE token_ticker != 'ERROR'";
+            let changed: u32 = file.query_row(sql, [], |row| row.get(0)).unwrap();
+            assert_eq!(changed, 0, "{text}: the database has the name of the token");
         }
     }
 

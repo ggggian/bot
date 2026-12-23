@@ -4,7 +4,7 @@ use timba_runtime::env::js_trim;
 use timba_runtime::time::now_ms;
 
 use super::games::names::{quiet, quiet_name};
-use super::members::Members;
+use super::members::{Members, UNCHECKED};
 use super::own_list::{keyboard, owner_name, page_of, pressed_tab, turn, TabButton};
 use crate::app::App;
 use crate::format::{amount, amount_number, compact, compact_usd, escape_html, name_html, short_date, symbol};
@@ -17,8 +17,6 @@ const LISTED_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// The people in each list of `/tipboard`.
 const SHOWN: usize = 5;
 const UNPRICED: &str = "⚠️ I couldn't get a USD price for some tips when they were sent; they count as $0.";
-const UNCHECKED: &str =
-    "⚠️ I couldn't check if some people are still in this group, so they may be missing. Try again in a moment.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -562,6 +560,33 @@ mod tests {
         save(&test, &tip(8, 8));
         test.tg.limit("getChatMember", 100);
         assert_eq!(board(&test).await, format!("💸 <b>Group</b> Tips [30D]\n\n{UNCHECKED}"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_about_the_group_says_nothing_about_its_people() {
+        for refusal in ["Bad Request: CHAT_ADMIN_REQUIRED", "Bad Request: member list is inaccessible"] {
+            let test = app();
+            (7..=8).for_each(|id| name(&test, id, &format!("P{id}")));
+            save(&test, &tip(8, 7));
+            (0..2).for_each(|_| test.tg.refuse("getChatMember", 400, refusal));
+            assert_eq!(board(&test).await, format!("💸 <b>Group</b> Tips [30D]\n\n{UNCHECKED}"));
+            for id in [8, 7] {
+                answer_member(&test, id, "member");
+            }
+            assert!(board(&test).await.contains("1. 🥇 <b>P8</b> $10.00 • 1 tip"), "the bot asks again");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_board_stops_asking_when_telegram_says_nothing() {
+        let test = app();
+        for id in 1..=20 {
+            save(&test, &worth(id, 100 + id, 100.0 - id as f64));
+        }
+        let refuse = || test.tg.refuse("getChatMember", 400, "Bad Request: CHAT_ADMIN_REQUIRED");
+        (0..100).for_each(|_| refuse());
+        assert_eq!(board(&test).await, format!("💸 <b>Group</b> Tips [30D]\n\n{UNCHECKED}"));
+        assert_eq!(asked(&test), [1, 2, 3, 4, 5]);
     }
 
     #[tokio::test(start_paused = true)]

@@ -2,9 +2,9 @@
 
 use frankenstein::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 
-use crate::format::{self, escape_html, name_html};
+use crate::format::{self, name_html};
 use crate::store::faucets::{Collector, Faucet, FaucetStatus, Progress};
-use crate::telegram::{harmless, Outgoing};
+use crate::telegram::Outgoing;
 use crate::tokens::Amount;
 use crate::wallet::sol_text;
 
@@ -17,11 +17,13 @@ pub fn help() -> String {
     format!("{USAGE}\n{EXAMPLES}")
 }
 
-/// The share of one person. `typed` is the amount as the creator wrote it, which can be dollars.
+/// The share of one person, for the database. Messages show it with [`name_html`]. `typed` is the
+/// amount as the creator wrote it, which can be dollars.
 pub fn share(typed: &str, amount: &Amount) -> String {
+    let token = &amount.token;
     match amount.usd_price {
-        Some(_) => format!("${} worth of {}", typed.trim_matches('$'), harmless(&amount.token.ticker)),
-        None => amount.text(),
+        Some(_) => format!("${} worth of {}", typed.trim_matches('$'), token.ticker),
+        None => format!("{} {}", format::amount(amount.units, token.decimals), token.ticker),
     }
 }
 
@@ -73,7 +75,7 @@ pub fn message(progress: &Progress) -> Outgoing {
     // A faucet promises at most `MAX_GAME_AMOUNT`.
     let sum = |claims: u32| grouped(faucet.amount_per_claim.saturating_mul(claims.into()), faucet.decimals);
     let mut lines = vec![
-        format!("🚰 <b>Collect {}</b>", escape_html(&faucet.display_amount)),
+        format!("🚰 <b>Collect {}</b>", name_html(&faucet.display_amount)),
         String::new(),
         format!("Remaining: <b>{}/{} {}</b>", sum(open), sum(faucet.max_claims), name_html(&faucet.token_ticker)),
         format!("Collected by: <b>{paid}/{} users</b>", faucet.max_claims),
@@ -108,7 +110,7 @@ pub fn collected(faucet: &Faucet) -> Outgoing {
     let creator = faucet.creator_display_name.as_deref().unwrap_or("the faucet creator");
     Outgoing::html(format!(
         "🚰 You collected <b>{}</b> from <b>{}</b>.",
-        escape_html(&faucet.display_amount),
+        name_html(&faucet.display_amount),
         name_html(creator)
     ))
 }
@@ -163,10 +165,10 @@ mod tests {
     fn a_token_and_people_can_have_the_name_error() {
         let token = Token { mint: Address([5; 32]), ticker: "ERROR".into(), decimals: 0, native: false };
         let mut amount = Amount { token, units: 4, usd_price: None, token_named: true };
-        assert_eq!(share("4", &amount), format!("4 {ERROR_SHOWN}"));
+        assert_eq!(share("4", &amount), "4 ERROR");
         amount.usd_price = Some(1.0);
         let display_amount = share("$4", &amount);
-        assert_eq!(display_amount, format!("$4 worth of {ERROR_SHOWN}"));
+        assert_eq!(display_amount, "$4 worth of ERROR", "the database has the name of the token");
         let faucet = Faucet {
             id: 1,
             creator_id: 7,
@@ -184,14 +186,17 @@ mod tests {
             created_at: 0,
             expires_at: 0,
         };
+        let shown_amount = name_html("$4 worth of ERROR");
+        assert!(shown_amount.ends_with(ERROR_SHOWN), "{shown_amount}");
         let empty = empty(&faucet).text;
         assert_eq!(empty, format!("🚰 This faucet is empty. The creator no longer has enough {ERROR_SHOWN}."));
         assert_eq!(
             collected(&faucet).text,
-            format!("🚰 You collected <b>$4 worth of {ERROR_SHOWN}</b> from <b>{ERROR_SHOWN}</b>.")
+            format!("🚰 You collected <b>{shown_amount}</b> from <b>{ERROR_SHOWN}</b>.")
         );
         let collectors = vec![Collector { telegram_id: 8, display_name: Some("ERROR".into()) }];
         let text = message(&Progress { faucet, paid_claims: 0, collectors }).text;
+        assert!(text.contains(&format!("<b>Collect {shown_amount}</b>")), "{text}");
         assert!(text.contains(&format!("Remaining: <b>4/4 {ERROR_SHOWN}</b>")), "{text}");
         assert!(text.contains(&format!("<a href=\"tg://user?id=8\">{ERROR_SHOWN}</a>")), "{text}");
     }

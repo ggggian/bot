@@ -15,6 +15,7 @@ use timba_runtime::{error, info, time, warn};
 use super::receipt::{never_known, transaction_link};
 use crate::app::App;
 use crate::format::escape_html;
+use crate::handlers::services;
 use crate::keyboards;
 use crate::store::payments::{Ending, Progress, Sent, Tip};
 use crate::telegram::{Ctx, MessageRef, Outgoing, TgError};
@@ -290,10 +291,10 @@ async fn tell(app: &App, action: &str, progress: &Progress, ending: &Ending) {
     }
     let tip = progress.tip.as_ref().zip(progress.sent.as_ref()).filter(|_| ending.paid);
     if let Some((tip, sent)) = tip {
-        remember_tip(app, tip, &sent.transaction.signature);
-        // From now on, only the notice is missing. Without this row, each search would send it again.
+        // From now on, only the record and the notice are missing, and the next search tries them again.
+        // Without this row, each search would show the result again.
         let told = Progress { message: None, ..progress.clone() };
-        if !save(app, action, &told) || !notify(app, tip).await {
+        if !save(app, action, &told) || !remember_tip(app, tip, sent) || !notify(app, tip).await {
             return;
         }
     }
@@ -317,14 +318,21 @@ async fn show(app: &App, at: MessageRef, progress: &Progress, text: &str) -> Res
     app.tg.send(at.chat_id, message.reply_to(at.message_id)).await.map(drop)
 }
 
-/// Stores a tip for the lists of tips and Timba Wrapped. The payment is good without that.
-fn remember_tip(app: &App, tip: &Tip, signature: &str) {
+/// Stores a tip for the lists of tips and Timba Wrapped. Returns false when a later search must try
+/// it again.
+fn remember_tip(app: &App, tip: &Tip, sent: &Sent) -> bool {
     for address in [tip.from, tip.to].iter().filter_map(|user| app.wallet.address(*user).ok()) {
         app.wallet.forget(&address);
     }
-    if let Err(error) = app.stores.games.record_tip(signature, tip, time::now_ms()) {
-        warn!("Could not record a tip: {error}");
+    let mut tip = tip.clone();
+    if let Some(details) = &mut tip.details {
+        details.chat_id = services::current_chat(app, details.chat_id);
     }
+    let recorded = app.stores.games.record_tip(&sent.transaction.signature, &tip, sent.at);
+    if let Err(error) = &recorded {
+        error!("Could not record a tip: {error}");
+    }
+    recorded.is_ok()
 }
 
 /// Tells the recipient about a tip. Returns false when a later search must try it again.
@@ -421,7 +429,8 @@ mod tests {
 
     use super::super::testing::{fund, SOL};
     use super::*;
-    use crate::store::payments::Claim;
+    use crate::store::payments::{Claim, TipDetails};
+    use crate::store::Keep;
     use crate::telegram::{patience, LINE_LIMIT};
     use crate::testing::{message, test_app, TestApp};
     use crate::wallet::testing::{refusal, status};
@@ -1030,7 +1039,6 @@ mod tests {
         for (tip, said) in [(None, vec![WAITING]), (Some(tip), vec![WAITING, "💸"])] {
             let test = test_app();
             fund(&test, 2 * SOL, &[]);
-            test.sql("games.sqlite", "DROP TABLE wrapped_tips");
             test.sql(
                 FILE,
                 "CREATE TRIGGER stuck BEFORE UPDATE ON wallet_payments WHEN OLD.progress -> 'ending' ->> 'paid' \
@@ -1127,6 +1135,63 @@ mod tests {
         stopped(&test, 0, &failed);
         follow_all(&test).await;
         assert_eq!(test.tg.calls("sendMessage").len(), 3);
+    }
+
+    /// The time and the chat of the only tip.
+    fn recorded(test: &TestApp) -> (i64, i64) {
+        let file = rusqlite::Connection::open(test.dir.path().join("games.sqlite")).unwrap();
+        file.query_row("SELECT recorded_at, chat_id FROM wrapped_tips", [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+    }
+
+    fn detailed(chat_id: i64) -> Tip {
+        let details = TipDetails {
+            chat_id,
+            sender_name: "A".into(),
+            recipient_name: "B".into(),
+            amount: 1,
+            ticker: "SOL".into(),
+            decimals: 9,
+            usd: None,
+        };
+        Tip { from: 7, to: 8, notice: "💸".into(), details: Some(details) }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tip_that_cannot_be_recorded_is_recorded_later() {
+        let test = test_app();
+        fund(&test, 2 * SOL, &[]);
+        test.sql(
+            "games.sqlite",
+            "CREATE TRIGGER full BEFORE INSERT ON wrapped_tips BEGIN SELECT RAISE(FAIL, 'full'); END",
+        );
+        let answer = run(&test.message("/tip", true), Order { tip: Some(detailed(-100)), ..order(&test) }).await;
+        assert!(matches!(answer.unwrap(), Answer::Paid));
+        follow_all(&test).await;
+        assert!(!claim(&test).finished);
+        assert_eq!((texts(&test, "sendMessage"), texts(&test, "editMessageText").len()), (vec![WAITING.into()], 1));
+        test.sql("games.sqlite", "DROP TRIGGER full");
+        for _ in 0..2 {
+            follow_all(&test).await;
+            assert_eq!(texts(&test, "sendMessage"), [WAITING, "💸"]);
+        }
+        assert_eq!(texts(&test, "editMessageText").len(), 1, "the sender knew the result already");
+        let claim = claim(&test);
+        assert!(claim.finished);
+        assert_eq!(recorded(&test), (claim.progress.sent.unwrap().at, -100));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tip_has_the_time_of_its_payment_and_the_new_id_of_its_chat() {
+        let test = test_app();
+        let sent = sent(&test, 90).await;
+        let at = sent.at;
+        let ending = Some(Ending { paid: true, text: "✅".into() });
+        stopped(&test, 90, &Progress { tip: Some(detailed(-100)), sent: Some(sent), ending, ..shown() });
+        services::migrate_chat(&test.app, -100, -200, 1, Keep::Old).unwrap();
+        services::migrate_chat(&test.app, -300, -400, 1, Keep::Old).unwrap();
+        follow_all(&test).await;
+        assert_eq!(recorded(&test), (at, -200));
     }
 
     #[tokio::test(start_paused = true)]

@@ -69,8 +69,11 @@ fn contains_raw_error_details(text: &str) -> bool {
 /// message for a word like "Error" in it. It cannot read a name with word joiners between the
 /// letters, and people see the same name.
 pub fn harmless(name: &str) -> String {
-    // The words around a name count too, as in "STATUS: 500" or "AT (5)".
-    let around = format!("{name}: 500\n{name} 500\n{name} failed {name}\nrequest {name}\nJupiter {name}");
+    // The text around a name counts too, as in "STATUS: 500", or in a link to "x/b.rs:1".
+    let around = format!(
+        "{name}: 500\n{name} 500\n{name}:5\n{name} failed {name}\nrequest {name}\nJupiter {name}\n\
+         <a href=\"https://a/b/c\">{name}</a>"
+    );
     if !contains_raw_error_details(name) && !contains_raw_error_details(&around) {
         return name.into();
     }
@@ -173,6 +176,7 @@ mod tests {
     fn a_name_like_an_error_looks_the_same_and_passes() {
         assert_eq!(harmless("Error 404"), "E\u{2060}r\u{2060}r\u{2060}o\u{2060}r 4\u{2060}0\u{2060}4");
         assert_eq!(harmless("too_big"), "t\u{2060}o\u{2060}o_b\u{2060}i\u{2060}g");
+        assert_eq!(harmless("x/b.rs:1"), "x/b.r\u{2060}s:1");
         for name in ["", "Ana", "Terror", "@error", "Error_x", "SOL", "status_1"] {
             assert_eq!(harmless(name), name);
         }
@@ -191,6 +195,9 @@ mod tests {
         "{} vs []",
         "99. {}\n100. []\nStatus: ▰▰▱ Ready",
         "Waiting for {} and [] to accept\n{}",
+        "Tip of 1 SOL to <a href=\"tg://user?id=7\">{}</a>",
+        "Collectors: <a href=\"tg://user?id=7\">[]</a>, <a href=\"tg://user?id=8\">{}</a>",
+        "<b>{}</b>/{}:5",
     ];
 
     const SAMPLES: &[&str] = &[
@@ -201,6 +208,9 @@ mod tests {
         "caused by: x",
         "caused by",
         "/src/a.ts:1",
+        "x/b.rs:1",
+        "b.py:1",
+        "x/b.js",
         "too_small",
         "\"code\":",
         "ECONNRESET",
