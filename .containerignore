@@ -14,3 +14,9 @@ scripts/smoke-image.sh
 scripts/smoke-databases.sh
 
 wrapped/node_modules
+
+# Rust workspace, built into its own image
+crates
+target
+Cargo.toml
+Cargo.lock
